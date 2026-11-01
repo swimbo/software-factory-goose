@@ -623,3 +623,7 @@ Actual Root prepare/start and PID1 guard now pass current-lease expiry while the
 ### Phase 11A composed gateway source — 2026-11-01
 
 Fresh exact-pin source reconstruction now composes all existing physical capture, owner-root, governance/routing/embedding/normalization/native HTTP patches. Actual bounded Linux server-package compile passes; four existing public-loopback test groups pass. Final1891-file manifest and commands are retained in verification/2026-11-01-composed-gateway-source.json. The old archive was truncated and old remote cache paths absent; no incompatible bytes were reused. Actual private ingress/bootstrap/current-route custody, provider bounds and remaining loss qualification remain open. No paid calls; live0/120, candidate disabled, caps unchanged.
+
+### Phase 11A protected gateway custody hardening — 2026-11-01
+
+The protected broker transport now binds each reserved call ID to its exact attempt and sequence before arming the one-use gateway root; a mismatched valid-looking ID is refused with no root created. Gateway custody/transport and service-guard unit suites each pass 14 tests, and py_compile passes for the protected gateway/guard modules. See verification/2026-11-01-protected-gateway-custody-qualification.md. This is non-paid in-process qualification only: native cross-UID production ingress/bootstrap/current-route custody, loss cases, provider charge bounds and the actual 120-attempt paired gate remain open. Live attempts remain 0/120, candidate disabled and $5 UTC-day/$0.75 permanent-task caps unchanged.

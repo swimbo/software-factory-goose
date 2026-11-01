@@ -121,8 +121,11 @@ class GatewayTransportTests(unittest.TestCase):
         control.admit(attempt)
         grant = control.states[attempt["attempt_id"]]["grant"]
         request = body()
+        expected_id = "call_" + binding_digest(
+            {"attempt": attempt["attempt_id"], "sequence": 0}
+        )
         call = dict(
-            call_id="call",
+            call_id=expected_id,
             scope_sha256=grant["scope_sha256"],
             request_sha256=binding_digest(request),
             sequence=0,
@@ -141,6 +144,31 @@ class GatewayTransportTests(unittest.TestCase):
             control.provider.exchange_reserved(
                 attempt, grant | {"expires_at_ms": 1}, call, request
             )
+        self.assertEqual(authority.roots, {})
+
+    def test_reserved_call_identity_is_attempt_and_sequence_bound_before_arming(self):
+        control, attempt, _, authority, _ = self.setup_transport()
+        control.admit(attempt)
+        grant = control.states[attempt["attempt_id"]]["grant"]
+        request = body()
+        expected_id = "call_" + binding_digest(
+            {"attempt": attempt["attempt_id"], "sequence": 0}
+        )
+        call = dict(
+            call_id=expected_id,
+            scope_sha256=grant["scope_sha256"],
+            request_sha256=binding_digest(request),
+            sequence=0,
+            request_bytes=len(
+                __import__("factory_harness").canonical(request).encode()
+            ),
+            output_tokens=request["max_tokens"],
+        )
+        call["call_id"] = "call_" + binding_digest(
+            {"attempt": attempt["attempt_id"], "sequence": 1}
+        )
+        with self.assertRaises(ControlRefused):
+            control.provider.exchange_reserved(attempt, grant, call, request)
         self.assertEqual(authority.roots, {})
 
     def test_response_content_requires_exact_complete_bound_receipt(self):
