@@ -6,8 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from gateway_custody import (
-    ProtectedGatewayAcquisitionAuthority,
     PrivateCaptureOpenClient,
+    ProtectedGatewayAcquisitionAuthority,
 )
 from gateway_transport import PrivateGatewayClient, ProtectedGatewayTransport
 from protected_spending_control import (
@@ -26,7 +26,7 @@ class GatewayTransportTests(unittest.TestCase):
         self.addCleanup(identity.stop)
 
     def setup_transport(self):
-        control, attempt, events, launch, collector = rated_fixture()
+        control, attempt, events, _launch, _collector = rated_fixture()
         begun = set()
 
         class SingleUseJournal:
@@ -124,16 +124,16 @@ class GatewayTransportTests(unittest.TestCase):
         expected_id = "call_" + binding_digest(
             {"attempt": attempt["attempt_id"], "sequence": 0}
         )
-        call = dict(
-            call_id=expected_id,
-            scope_sha256=grant["scope_sha256"],
-            request_sha256=binding_digest(request),
-            sequence=0,
-            request_bytes=len(
+        call = {
+            "call_id": expected_id,
+            "scope_sha256": grant["scope_sha256"],
+            "request_sha256": binding_digest(request),
+            "sequence": 0,
+            "request_bytes": len(
                 __import__("factory_harness").canonical(request).encode()
             ),
-            output_tokens=request["max_tokens"],
-        )
+            "output_tokens": request["max_tokens"],
+        }
         for changed in (
             call | {"request_sha256": "0" * 64},
             call | {"request_bytes": 1},
@@ -179,7 +179,7 @@ class GatewayTransportTests(unittest.TestCase):
         ):
             control, attempt, events, _, client = self.setup_transport()
             send = client._send
-            client._send = lambda *a, **k: send(*a, **k) | change
+            client._send = lambda *a, send=send, change=change, **k: send(*a, **k) | change
             control.admit(attempt)
             with self.subTest(change=change), self.assertRaises(ControlRefused):
                 control.exchange(attempt, body(), 0)
@@ -204,7 +204,7 @@ class GatewayTransportTests(unittest.TestCase):
         )
         client = object.__new__(PrivateGatewayClient)
         client.owner, client.broker_uid, client.service_uid = "owner", 2005, 2007
-        options = dict(route_sha256="a" * 64, tariff_sha256="b" * 64, mode="rehearsal")
+        options = {"route_sha256": "a" * 64, "tariff_sha256": "b" * 64, "mode": "rehearsal"}
         ProtectedGatewayTransport(journal, authority, client, **options)
         with self.assertRaises(ControlRefused):
             ProtectedGatewayTransport(
@@ -233,9 +233,11 @@ class GatewayTransportTests(unittest.TestCase):
                 ProtectedGatewayTransport(
                     journal, authority, client, **(options | {field: "invalid"})
                 )
-        with patch("gateway_transport.os.geteuid", return_value=2007):
-            with self.assertRaises(ControlRefused):
-                ProtectedGatewayTransport(journal, authority, client, **options)
+        with (
+            patch("gateway_transport.os.geteuid", return_value=2007),
+            self.assertRaises(ControlRefused),
+        ):
+            ProtectedGatewayTransport(journal, authority, client, **options)
 
     def test_gateway_deadline_cannot_cross_the_reserved_utc_day(self):
         control, attempt, _, _, client = self.setup_transport()

@@ -130,7 +130,8 @@ impl HarnessOwnerBinding {
                     "harness receipt basis changed"
                 );
             }
-            "reserve" | "begin" | "verify_inflight" | "claim_receipts" | "admit_day" | "revoke" => {}
+            "reserve" | "begin" | "verify_inflight" | "claim_receipts" | "admit_day" | "revoke" => {
+            }
             _ => anyhow::bail!("harness method denied"),
         }
         Ok(())
