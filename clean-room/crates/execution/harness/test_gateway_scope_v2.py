@@ -23,18 +23,21 @@ class GatewayScopeV2Tests(unittest.TestCase):
         scope = legacy_scope()
         scope["route"]["usage_tariff_sha256"] = "a" * 64
         digest = factory_scope_digest(scope)
+        call_id = "call_" + binding_digest(
+            {"attempt": "run_" + "a" * 64, "sequence": 0}
+        )
         root = {
             "schema": 1,
             "owner": "owner",
             "attempt_id": "run_" + "a" * 64,
-            "call_id": "call",
+            "call_id": call_id,
             "scope_sha256": digest,
             "route_sha256": scope["route"]["route_sha256"],
             "request_sha256": "b" * 64,
             "tariff_sha256": "a" * 64,
         }
         call = {
-            "call_id": "call",
+            "call_id": call_id,
             "scope_sha256": digest,
             "request_sha256": "b" * 64,
             "sequence": 0,
