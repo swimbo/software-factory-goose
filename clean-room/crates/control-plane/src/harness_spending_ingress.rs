@@ -555,14 +555,33 @@ mod tests {
     async fn inflight_verification_is_broker_only_and_strictly_typed() {
         let backend = Arc::new(Backend(AtomicUsize::new(0)));
         let app = scoped_router(policy(), backend.clone());
-        for uid in [None, Some(0), Some(1000), Some(1002), Some(1003), Some(1999)] {
-            assert_eq!(request(app.clone(), uid, "verify_inflight", &call_body()).await, StatusCode::FORBIDDEN);
+        for uid in [
+            None,
+            Some(0),
+            Some(1000),
+            Some(1002),
+            Some(1003),
+            Some(1999),
+        ] {
+            assert_eq!(
+                request(app.clone(), uid, "verify_inflight", &call_body()).await,
+                StatusCode::FORBIDDEN
+            );
         }
-        for invalid in ["{}".to_owned(), call_body().replacen('{', "{\"owner\":\"other\",", 1)] {
-            assert_eq!(request(app.clone(), Some(1001), "verify_inflight", &invalid).await, StatusCode::BAD_REQUEST);
+        for invalid in [
+            "{}".to_owned(),
+            call_body().replacen('{', "{\"owner\":\"other\",", 1),
+        ] {
+            assert_eq!(
+                request(app.clone(), Some(1001), "verify_inflight", &invalid).await,
+                StatusCode::BAD_REQUEST
+            );
         }
         assert_eq!(backend.0.load(Ordering::SeqCst), 0);
-        assert_eq!(request(app, Some(1001), "verify_inflight", &call_body()).await, StatusCode::OK);
+        assert_eq!(
+            request(app, Some(1001), "verify_inflight", &call_body()).await,
+            StatusCode::OK
+        );
         assert_eq!(backend.0.load(Ordering::SeqCst), 1);
     }
     #[tokio::test]

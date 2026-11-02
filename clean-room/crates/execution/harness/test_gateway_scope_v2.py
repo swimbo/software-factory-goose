@@ -1,21 +1,20 @@
 """Versioned scope handoff; fixtures do not establish native socket custody."""
 
+import base64
 import copy
 import os
-import base64
 import time
 import unittest
 from unittest.mock import Mock
 
-from gateway_custody import GatewayAcquisitionAuthority
-from physical_usage import payload_sha256
-from protected_spending_control import ControlRefused
-from test_scope_preimage_v2 import legacy_scope
-from linux_supervisor import factory_scope_digest
-from linux_runner import PrivateRootSupervisorClient
-from gateway_transport import PrivateGatewayClient, ProtectedGatewayTransport
 from factory_harness import canonical
-from protected_spending_control import binding_digest
+from gateway_custody import GatewayAcquisitionAuthority
+from gateway_transport import PrivateGatewayClient, ProtectedGatewayTransport
+from linux_runner import PrivateRootSupervisorClient
+from linux_supervisor import factory_scope_digest
+from physical_usage import payload_sha256
+from protected_spending_control import ControlRefused, binding_digest
+from test_scope_preimage_v2 import legacy_scope
 
 
 class GatewayScopeV2Tests(unittest.TestCase):
@@ -540,9 +539,11 @@ class GatewayScopeV2Tests(unittest.TestCase):
         transport.mode = "live"
         attempt["mode"] = "live"
         transport._scope_client = None
-        with patch("gateway_transport.os.geteuid", return_value=2005):
-            with self.assertRaisesRegex(ControlRefused, "gateway_scope_required"):
-                transport.exchange_reserved(attempt, grant, call, request)
+        with (
+            patch("gateway_transport.os.geteuid", return_value=2005),
+            self.assertRaisesRegex(ControlRefused, "gateway_scope_required"),
+        ):
+            transport.exchange_reserved(attempt, grant, call, request)
         self.assertEqual(begin.call_count, 2)
         authority.roots.clear()
         transport.mode, attempt["mode"], transport._scope_client = (

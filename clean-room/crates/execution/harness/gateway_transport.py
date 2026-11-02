@@ -14,10 +14,10 @@ import time
 from factory_harness import canonical
 from gateway_custody import ProtectedGatewayAcquisitionAuthority, root_binding
 from protected_spending_control import (
-    ControlRefused,
     MAX_SSE,
-    PrivateSpendingClient,
     SOURCE_FIELDS,
+    ControlRefused,
+    PrivateSpendingClient,
     _digest,
     _integer,
     _keys,
@@ -49,7 +49,7 @@ class PrivateGatewayClient(PrivateSpendingClient):
         remaining = (expires_at_ms - time.time_ns() // 1000000) / 1000
         require(0 < remaining <= 180, "gateway_deadline_expired")
         raw = canonical(
-            dict(binding=root, call=call, request=request, expires_at_ms=expires_at_ms)
+            {"binding": root, "call": call, "request": request, "expires_at_ms": expires_at_ms}
         ).encode()
         try:
             value = self._send(
@@ -75,7 +75,7 @@ class PrivateGatewayClient(PrivateSpendingClient):
             result["sse"] = base64.b64decode(value["sse"], validate=True)
             require(0 < len(result["sse"]) <= MAX_SSE, "gateway_output_overflow")
             return result
-        except Exception:
+        except Exception:  # noqa: BLE001 - sanitize every unknown transport outcome.
             # The gateway may already have consumed begin; never retry this send.
             raise ControlRefused("gateway_outcome_unknown") from None
 
@@ -182,16 +182,16 @@ class ProtectedGatewayTransport:
         )
         require(now < expiry, "gateway_deadline_expired")
         root = root_binding(
-            dict(
-                schema=1,
-                owner=self.owner,
-                attempt_id=attempt.get("attempt_id"),
-                call_id=call["call_id"],
-                scope_sha256=call["scope_sha256"],
-                route_sha256=self.route,
-                request_sha256=call["request_sha256"],
-                tariff_sha256=self.tariff,
-            )
+            {
+                "schema": 1,
+                "owner": self.owner,
+                "attempt_id": attempt.get("attempt_id"),
+                "call_id": call["call_id"],
+                "scope_sha256": call["scope_sha256"],
+                "route_sha256": self.route,
+                "request_sha256": call["request_sha256"],
+                "tariff_sha256": self.tariff,
+            }
         )
         scope_client = getattr(self, "_scope_client", None)
         require(

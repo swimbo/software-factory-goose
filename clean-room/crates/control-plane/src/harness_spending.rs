@@ -1088,12 +1088,30 @@ mod tests {
         assert!(restored.verify_inflight("factory", &c, 103).is_ok());
         assert!(s.verify_inflight("other", &c, 103).is_err());
         for changed in [
-            Call { call_id: "missing".into(), ..c.clone() },
-            Call { request_sha256: "8".repeat(64), ..c.clone() },
-            Call { scope_sha256: "9".repeat(64), ..c.clone() },
-            Call { sequence: 1, ..c.clone() },
-            Call { request_bytes: c.request_bytes + 1, ..c.clone() },
-            Call { output_tokens: c.output_tokens - 1, ..c.clone() },
+            Call {
+                call_id: "missing".into(),
+                ..c.clone()
+            },
+            Call {
+                request_sha256: "8".repeat(64),
+                ..c.clone()
+            },
+            Call {
+                scope_sha256: "9".repeat(64),
+                ..c.clone()
+            },
+            Call {
+                sequence: 1,
+                ..c.clone()
+            },
+            Call {
+                request_bytes: c.request_bytes + 1,
+                ..c.clone()
+            },
+            Call {
+                output_tokens: c.output_tokens - 1,
+                ..c.clone()
+            },
         ] {
             assert!(s.verify_inflight("factory", &changed, 103).is_err());
         }
@@ -1107,7 +1125,11 @@ mod tests {
         expiring.reserve("factory", &expiring_call, 101).unwrap();
         expiring.begin("factory", &expiring_call, 102).unwrap();
         let snapshot = expiring.clone();
-        assert!(expiring.verify_inflight("factory", &expiring_call, 1000).is_err());
+        assert!(
+            expiring
+                .verify_inflight("factory", &expiring_call, 1000)
+                .is_err()
+        );
         assert_eq!(expiring, snapshot);
         let mut revoked = s.clone();
         revoked.revoke("factory", &c.scope_sha256).unwrap();
@@ -1347,9 +1369,11 @@ mod tests {
         claim(&mut s, &r);
         s.complete("factory", &r).unwrap();
         let raw = serde_json::to_vec(&s).unwrap();
-        assert!(!String::from_utf8(raw.clone())
-            .unwrap()
-            .contains("usage_rating"));
+        assert!(
+            !String::from_utf8(raw.clone())
+                .unwrap()
+                .contains("usage_rating")
+        );
         let mut restored: State = serde_json::from_slice(&raw).unwrap();
         restored.check("factory").unwrap();
         restored.complete("factory", &r).unwrap();
@@ -1402,9 +1426,11 @@ mod tests {
         restored.begin("factory", &next, 104).unwrap();
         let mut r2 = rated_receipt(&restored, &next);
         let before = restored.clone();
-        assert!(restored
-            .claim_receipts("factory", &receipt_claim(&r2))
-            .is_err());
+        assert!(
+            restored
+                .claim_receipts("factory", &receipt_claim(&r2))
+                .is_err()
+        );
         assert_eq!(restored, before); // Stable physical evidence cannot be claimed twice.
         r2.generation_ids = [format!("usage_{}", "e".repeat(64))].into();
         claim(&mut restored, &r2);
@@ -1417,9 +1443,11 @@ mod tests {
         );
         assert_eq!(restored.task_totals["task"], 600_000);
         assert_eq!(restored.day_totals[&0], 600_000);
-        assert!(restored
-            .reserve("factory", &call(&restored, "other", 0), DAY_MS + 1)
-            .is_err());
+        assert!(
+            restored
+                .reserve("factory", &call(&restored, "other", 0), DAY_MS + 1)
+                .is_err()
+        );
     }
     #[test]
     fn evidence_namespace_and_root_tariff_are_enforced_before_claim_mutation() {
@@ -1458,9 +1486,11 @@ mod tests {
             let raw = serde_json::to_vec(&s).unwrap();
             let mut restored: State = serde_json::from_slice(&raw).unwrap();
             assert!(restored.begin("factory", &c, 103).is_err());
-            assert!(restored
-                .reserve("factory", &call(&restored, "task", 1), 103)
-                .is_err());
+            assert!(
+                restored
+                    .reserve("factory", &call(&restored, "task", 1), 103)
+                    .is_err()
+            );
             claim(&mut restored, &r);
             let raw = serde_json::to_vec(&restored).unwrap();
             let mut restored: State = serde_json::from_slice(&raw).unwrap();
