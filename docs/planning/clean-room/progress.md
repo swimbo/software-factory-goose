@@ -627,3 +627,7 @@ Fresh exact-pin source reconstruction now composes all existing physical capture
 ### Phase 11A protected gateway custody hardening — 2026-11-01
 
 The protected broker transport now binds each reserved call ID to its exact attempt and sequence before arming the one-use gateway root; a mismatched valid-looking ID is refused with no root created. Gateway custody/transport and service-guard unit suites each pass 14 tests, and py_compile passes for the protected gateway/guard modules. See verification/2026-11-01-protected-gateway-custody-qualification.md. This is non-paid in-process qualification only: native cross-UID production ingress/bootstrap/current-route custody, loss cases, provider charge bounds and the actual 120-attempt paired gate remain open. Live attempts remain 0/120, candidate disabled and $5 UTC-day/$0.75 permanent-task caps unchanged.
+
+### Phase 11A capture-admission qualification matrix — 2026-11-01
+
+The protected-gateway qualification matrix now records the synthetic capture-admission, request-custody and service-guard boundary results together with the intentionally blocked paid benchmark state. Both declared gateway and guard discovery commands pass 14 tests with zero failures. The explicit cap approval remains budget policy only: candidate disabled/unregistered, production custody and all-path charge bounds unpassed, and paid attempts remain 0/120. See verification/2026-11-01-phase-11a-qualification-matrix.md. No provider call, production mutation or admission occurred.
