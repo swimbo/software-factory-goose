@@ -154,16 +154,16 @@ class GatewayTransportTests(unittest.TestCase):
         expected_id = "call_" + binding_digest(
             {"attempt": attempt["attempt_id"], "sequence": 0}
         )
-        call = dict(
-            call_id=expected_id,
-            scope_sha256=grant["scope_sha256"],
-            request_sha256=binding_digest(request),
-            sequence=0,
-            request_bytes=len(
+        call = {
+            "call_id": expected_id,
+            "scope_sha256": grant["scope_sha256"],
+            "request_sha256": binding_digest(request),
+            "sequence": 0,
+            "request_bytes": len(
                 __import__("factory_harness").canonical(request).encode()
             ),
-            output_tokens=request["max_tokens"],
-        )
+            "output_tokens": request["max_tokens"],
+        }
         call["call_id"] = "call_" + binding_digest(
             {"attempt": attempt["attempt_id"], "sequence": 1}
         )
