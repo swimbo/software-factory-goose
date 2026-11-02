@@ -62,6 +62,182 @@ def require(value, reason):
         raise SupervisorRefused(reason)
 
 
+def inspect_gateway_peer(grant, pid, start_ticks, uid, executable_sha256):
+    """Check a kernel-reported peer; this is not a launch or egress fence."""
+    require(
+        _integer(pid, 2, 2**31 - 1)
+        and _integer(start_ticks, 1, 2**63 - 1)
+        and _integer(uid, 1, 2**31 - 1)
+        and _digest(executable_sha256),
+        "root_gateway_peer_invalid",
+    )
+    base = Path("/proc") / str(pid)
+    ticks = _ticks(pid)
+    require(ticks == start_ticks, "root_gateway_peer_changed")
+    path = grant["cgroup_path"].removeprefix("/sys/fs/cgroup")
+
+    def snapshot():
+        fields = dict(
+            line.split(":", 1)
+            for line in (base / "status").read_text().splitlines()
+            if ":" in line
+        )
+        group = (base / "cgroup").read_text().strip().splitlines()
+        require(
+            fields.get("Uid", "").split() == [str(uid)] * 4
+            and fields.get("NoNewPrivs", "").strip() == "1"
+            and all(
+                int(fields.get(key, "-1").strip(), 16) == 0
+                for key in ("CapInh", "CapPrm", "CapEff", "CapAmb")
+            )
+            and len(group) == 1
+            and group[0].startswith("0::")
+            and (group[0][3:] == path or group[0][3:].startswith(path + "/")),
+            "root_gateway_peer_changed",
+        )
+        return fields["Uid"], fields["NoNewPrivs"], tuple(group)
+
+    before = snapshot()
+    fd = os.open(base / "exe", os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        require(
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == 0
+            and info.st_mode & 0o022 == 0
+            and 0 < info.st_size <= 536870912,
+            "root_gateway_executable_changed",
+        )
+        digest = hashlib.sha256()
+        remaining = info.st_size
+        while remaining:
+            block = os.read(fd, min(65536, remaining))
+            require(bool(block), "root_gateway_executable_changed")
+            digest.update(block)
+            remaining -= len(block)
+        require(not os.read(fd, 1), "root_gateway_executable_changed")
+        final = os.stat(base / "exe")
+        require(
+            digest.hexdigest() == executable_sha256
+            and (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+            == (final.st_dev, final.st_ino, final.st_size, final.st_mtime_ns)
+            and _owner_alive(pid, ticks)
+            and snapshot() == before,
+            "root_gateway_peer_changed",
+        )
+    finally:
+        os.close(fd)
+
+
+def require_broker_pid_namespace(pid):
+    """The broker's SO_PEERCRED PID and Root's /proc must use one namespace."""
+    require(_integer(pid, 2, 2**31 - 1), "root_broker_pid_namespace_changed")
+    proc_pid = int(Path("/proc/self/stat").read_text().split(" ", 1)[0])
+    require(proc_pid == os.getpid(), "root_broker_pid_namespace_changed")
+    broker = os.stat(Path("/proc") / str(pid) / "ns/pid")
+    own = os.stat("/proc/self/ns/pid")
+    require(
+        (broker.st_dev, broker.st_ino) == (own.st_dev, own.st_ino),
+        "root_broker_pid_namespace_changed",
+    )
+
+
+def factory_scope_digest(scope):
+    """Reproduce the wallet's ordered Rust scope encoding; grants no authority."""
+    fields = (
+        "task",
+        "attempt",
+        "generation",
+        "worker",
+        "lease_sha256",
+        "issued_at_ms",
+        "expires_at_ms",
+        "route",
+    )
+    route_fields = (
+        "route_sha256",
+        "review_sha256",
+        "valid_from_ms",
+        "valid_until_ms",
+        "max_request_bytes",
+        "max_output_tokens",
+        "components",
+    )
+    require(
+        type(scope) is dict and set(scope) == set(fields), "root_scope_preimage_invalid"
+    )
+    route = scope["route"]
+    require(
+        type(route) is dict
+        and set(route)
+        in (set(route_fields), set(route_fields) | {"usage_tariff_sha256"}),
+        "root_scope_preimage_invalid",
+    )
+
+    def valid_id(value):
+        return (
+            isinstance(value, str)
+            and re.fullmatch(r"[A-Za-z0-9_\-.:/]{1,256}", value) is not None
+        )
+
+    def number(value, maximum):
+        return type(value) is int and 1 <= value <= maximum
+
+    require(
+        all(valid_id(scope[k]) for k in ("task", "generation", "worker"))
+        and number(scope["attempt"], 2**32 - 1)
+        and _digest(scope["lease_sha256"])
+        and number(scope["issued_at_ms"], 253402300799999)
+        and number(scope["expires_at_ms"], 253402300799999)
+        and scope["issued_at_ms"] < scope["expires_at_ms"]
+        and _digest(route["route_sha256"])
+        and _digest(route["review_sha256"])
+        and (
+            route.get("usage_tariff_sha256") is None
+            or _digest(route["usage_tariff_sha256"])
+        )
+        and number(route["valid_from_ms"], 253402300799999)
+        and number(route["valid_until_ms"], 253402300799999)
+        and route["valid_from_ms"] < route["valid_until_ms"]
+        and number(route["max_request_bytes"], 1048576)
+        and number(route["max_output_tokens"], 1000000)
+        and type(route["components"]) is list
+        and 1 <= len(route["components"]) <= 32,
+        "root_scope_preimage_invalid",
+    )
+    components = []
+    seen, total = set(), 0
+    for item in route["components"]:
+        require(
+            type(item) is dict
+            and set(item) == {"id", "max_charge_microusd"}
+            and valid_id(item["id"])
+            and item["id"] not in seen
+            and number(item["max_charge_microusd"], 2**64 - 1),
+            "root_scope_preimage_invalid",
+        )
+        seen.add(item["id"])
+        total += item["max_charge_microusd"]
+        require(total <= 2**64 - 1, "root_scope_preimage_invalid")
+        components.append(
+            {"id": item["id"], "max_charge_microusd": item["max_charge_microusd"]}
+        )
+    ordered_route = {
+        "route_sha256": route["route_sha256"],
+        "review_sha256": route["review_sha256"],
+    }
+    if route.get("usage_tariff_sha256") is not None:
+        ordered_route["usage_tariff_sha256"] = route["usage_tariff_sha256"]
+    ordered_route.update({k: route[k] for k in route_fields[2:-1]})
+    ordered_route["components"] = components
+    ordered_scope = {k: scope[k] for k in fields[:-1]}
+    ordered_scope["route"] = ordered_route
+    raw = json.dumps(
+        ordered_scope, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    ).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
 def validate_catalog(entry, lease, attempt, admission, launch_recipe, *, now_ms):
     require(
         type(entry) is dict
@@ -547,37 +723,43 @@ class RootSupervisor:
         )
         self.configuration = Path(configuration)
         self.cfg = _decode(protected(self.configuration, 0o600))
+        fields = {
+            "schema",
+            "recipe",
+            "runtime_root",
+            "catalog_root",
+            "catalog_sha256",
+            "state_root",
+            "socket_path",
+            "goose",
+            "worker_program",
+            "worker_program_sha256",
+            "worker_image",
+            "owner_socket",
+            "owner_service_uid",
+            "registry_gate",
+            "registry_gate_sha256",
+            "python",
+            "python_sha256",
+            "docker",
+            "docker_sha256",
+            "empty_docker_config",
+            "guard_program",
+            "guard_program_sha256",
+            "supervisor_program",
+            "supervisor_program_sha256",
+            "systemd_library",
+            "systemd_library_sha256",
+        }
         require(
-            set(self.cfg)
-            == {
-                "schema",
-                "recipe",
-                "runtime_root",
-                "catalog_root",
-                "catalog_sha256",
-                "state_root",
-                "socket_path",
-                "goose",
-                "worker_program",
-                "worker_program_sha256",
-                "worker_image",
-                "owner_socket",
-                "owner_service_uid",
-                "registry_gate",
-                "registry_gate_sha256",
-                "python",
-                "python_sha256",
-                "docker",
-                "docker_sha256",
-                "empty_docker_config",
-                "guard_program",
-                "guard_program_sha256",
-                "supervisor_program",
-                "supervisor_program_sha256",
-                "systemd_library",
-                "systemd_library_sha256",
-            }
-            and self.cfg["schema"] == 2
+            (
+                set(self.cfg) == fields
+                and self.cfg["schema"] == 2
+                or set(self.cfg)
+                == fields | {"gateway_uid", "gateway_executable_sha256"}
+                and self.cfg["schema"] == 3
+            )
+            and type(self.cfg["schema"]) is int
             and self.cfg["worker_image"] == WORKER_IMAGE,
             "root_configuration_changed",
         )
@@ -612,6 +794,18 @@ class RootSupervisor:
             not in (0, self.recipe["broker_uid"], self.recipe["worker_uid"]),
             "root_role_alias",
         )
+        if self.cfg["schema"] == 3:
+            require(
+                _integer(self.cfg["gateway_uid"], 1, 2**31 - 1)
+                and self.cfg["gateway_uid"]
+                not in (
+                    self.recipe["broker_uid"],
+                    self.recipe["worker_uid"],
+                    self.cfg["owner_service_uid"],
+                )
+                and _digest(self.cfg["gateway_executable_sha256"]),
+                "root_gateway_identity_invalid",
+            )
         self.runtime, self.catalog, self.state = (
             Path(self.cfg[k]) for k in ("runtime_root", "catalog_root", "state_root")
         )
@@ -820,6 +1014,51 @@ class RootSupervisor:
             )
             return copy.deepcopy(control)
 
+    def scope_preimage_v2(self, body):
+        """Return a checked preimage, never a liveness or spending grant."""
+        require(
+            type(body) is dict
+            and set(body) == {"attempt", "scope_sha256"}
+            and type(body["attempt"]) is dict
+            and _digest(body["scope_sha256"]),
+            "root_scope_preimage_invalid",
+        )
+        attempt = body["attempt"]
+        with self.gate.admission(), self.guard:
+            case = self._case(attempt["attempt_id"])
+            intent = _decode(protected(case / "prepare-intent.json", 0o600))
+            require(intent["attempt"] == attempt, "root_scope_preimage_changed")
+            grant = _decode(protected(case / "grant.json", 0o600))
+            self._current(grant)
+            entry, lease = self._catalog(attempt, intent["admission"])
+            expected = body["scope_sha256"]
+            route = entry["scope"]["route"]
+            now = time.time_ns() // 1000000
+            deadline = min(
+                grant["expires_at_ms"],
+                lease["expires_at_ms"],
+                entry["control_grant"]["expires_at_ms"],
+                entry["scope"]["expires_at_ms"],
+                route["valid_until_ms"],
+            )
+            require(
+                type(deadline) is int
+                and now < deadline
+                and not os.path.lexists(case / "owner-revoked.json")
+                and not os.path.lexists(case / "finished.json")
+                and route["valid_from_ms"] <= now < route["valid_until_ms"]
+                and self._saved_scope(grant) == expected
+                and entry["scope_sha256"] == expected
+                and factory_scope_digest(entry["scope"]) == expected,
+                "root_scope_preimage_changed",
+            )
+            return {
+                "schema": 2,
+                "scope_sha256": expected,
+                "scope": copy.deepcopy(entry["scope"]),
+                "root_deadline_ms": deadline,
+            }
+
     def authorize_tool(self, body):
         require(
             set(body) == {"attempt", "scope_sha256", "name", "arguments_sha256"}
@@ -850,6 +1089,52 @@ class RootSupervisor:
                 arguments_sha256=body["arguments_sha256"],
                 allowed=True,
             )
+
+    def gateway_peer_v1(self, body):
+        """Recheck an authenticated broker's kernel-reported gateway peer."""
+        require(
+            type(body) is dict
+            and set(body) == {"attempt", "scope_sha256", "pid", "start_ticks"}
+            and type(body["attempt"]) is dict
+            and _digest(body["scope_sha256"])
+            and _integer(body["pid"], 2, 2**31 - 1)
+            and _integer(body["start_ticks"], 1, 2**63 - 1),
+            "root_gateway_peer_invalid",
+        )
+        require(self.cfg.get("schema") == 3, "root_gateway_peer_unconfigured")
+        self.scope_preimage_v2(
+            {"attempt": body["attempt"], "scope_sha256": body["scope_sha256"]}
+        )
+        with self.gate.admission(), self.guard:
+            case = self._case(body["attempt"]["attempt_id"])
+            grant = _decode(protected(case / "grant.json", 0o600))
+            self._current(grant)
+            require(
+                self._saved_scope(grant) == body["scope_sha256"],
+                "root_gateway_peer_changed",
+            )
+            self._kernel_scope(grant, empty=False)
+            ready = check_guard(self, grant)
+            require(
+                ready["owner_pid"] == os.getpid()
+                and ready["owner_ticks"] == _ticks(os.getpid()),
+                "root_gateway_guard_owner_changed",
+            )
+            inspect_gateway_peer(
+                grant,
+                body["pid"],
+                body["start_ticks"],
+                self.cfg["gateway_uid"],
+                self.cfg["gateway_executable_sha256"],
+            )
+            self._current(grant)
+            self._kernel_scope(grant, empty=False)
+            return {
+                "verified": True,
+                "pid": body["pid"],
+                "start_ticks": body["start_ticks"],
+                "scope_sha256": body["scope_sha256"],
+            }
 
     def close(self, body):
         require(set(body) == {"attempt", "scope_sha256"}, "root_close_changed")
@@ -1403,10 +1688,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             import struct
 
-            uid = struct.unpack(
+            peer_pid, uid, _ = struct.unpack(
                 "3i",
                 self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12),
-            )[1]
+            )
             require(
                 uid == self.server.backend.recipe["broker_uid"], "root_caller_denied"
             )
@@ -1416,6 +1701,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 and method
                 in (
                     "admit",
+                    "scope_preimage_v2",
+                    "gateway_peer_v1",
                     "authorize_tool",
                     "close",
                     "prepare",
@@ -1426,6 +1713,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 ),
                 "root_method_denied",
             )
+            if method == "gateway_peer_v1":
+                require_broker_pid_namespace(peer_pid)
             lengths = self.headers.get_all("Content-Length", [])
             require(
                 len(lengths) == 1
