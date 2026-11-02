@@ -149,6 +149,11 @@ class ProtectedGatewayTransport:
             and call["request_sha256"] == binding_digest(request)
             and call["request_bytes"] == len(raw)
             and call["output_tokens"] == request.get("max_tokens")
+            and call["call_id"]
+            == "call_"
+            + binding_digest(
+                {"attempt": attempt.get("attempt_id"), "sequence": call["sequence"]}
+            )
             and _integer(grant.get("expires_at_ms"), 1, 253402300799999),
             "gateway_binding_mismatch",
         )
