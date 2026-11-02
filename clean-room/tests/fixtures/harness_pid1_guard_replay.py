@@ -20,6 +20,7 @@ import shutil
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import time
 
@@ -46,6 +47,32 @@ def digest(path):
 def snapshot(library, unit):
     with guard.SystemdManager(library, digest(library)) as manager:
         return manager.snapshot(unit)
+
+
+def terminal_snapshot(library, unit):
+    # InvocationID can disappear when PID1 unloads a successful transient unit.
+    # Read its terminal properties without requiring a live invocation identifier.
+    with guard.SystemdManager(library, digest(library)) as manager:
+        path = manager._call(
+            "LoadUnit", lambda message: manager._basic(message, "s", unit)
+        )
+        return {
+            "ActiveState": manager._property(
+                path, "org.freedesktop.systemd1.Unit", "ActiveState", "s"
+            ),
+            "SubState": manager._property(
+                path, "org.freedesktop.systemd1.Unit", "SubState", "s"
+            ),
+            "MainPID": manager._property(
+                path, "org.freedesktop.systemd1.Service", "MainPID", "u"
+            ),
+            "ControlGroup": manager._property(
+                path, "org.freedesktop.systemd1.Service", "ControlGroup", "s"
+            ),
+            "Result": manager._property(
+                path, "org.freedesktop.systemd1.Service", "Result", "s"
+            ),
+        }
 
 
 def kill_service_group(library, identity):
@@ -101,6 +128,196 @@ def kill_service_main(library, identity):
             manager.lib.sd_bus_error_free(ctypes.byref(error))
             manager.lib.sd_bus_message_unref(reply)
             manager.lib.sd_bus_message_unref(message)
+
+
+def start_gateway_peer(library, python, group, base):
+    """Start one fixture-only sibling and child in the existing attempt slice."""
+    unit = (
+        "sfactoryguard"
+        + hashlib.sha256((str(base) + "/gateway-peer").encode()).hexdigest()
+        + ".service"
+    )
+    code = "import subprocess,sys,time;subprocess.Popen([sys.executable,'-c','import time;time.sleep(90)']);time.sleep(90)"
+    argv = [python, "-I", "-B", "-c", code]
+    props = guard.service_policy(argv, [python, "-c", "pass"], 60000000)
+    props = [
+        (
+            key,
+            kind,
+            group.name
+            if key == "Slice"
+            else ("nobody" if key == "User" else "nogroup")
+            if key in ("User", "Group")
+            else value,
+        )
+        for key, kind, value in props
+        if key != "ExecStopPost"
+    ]
+    with guard.SystemdManager(library, digest(library)) as manager:
+
+        def build(message):
+            manager._basic(message, "s", unit)
+            manager._basic(message, "s", "fail")
+            manager._properties(message, props)
+            manager._open(message, "a", "(sa(sv))")
+            manager._end(message)
+
+        manager._call("StartTransientUnit", build)
+    deadline = time.monotonic() + 4
+    while True:
+        try:
+            identity = snapshot(library, unit)
+            pid = identity["MainPID"]
+            children = (
+                (Path("/proc") / str(pid) / "task" / str(pid) / "children")
+                .read_text()
+                .split()
+            )
+            if identity["ActiveState"] == "active" and pid > 1 and len(children) == 1:
+                child = int(children[0])
+                break
+        except (OSError, guard.GuardRefused):
+            pass
+        assert time.monotonic() < deadline, "gateway peer readiness unknown"
+        time.sleep(0.02)
+    assert identity["ControlGroup"].startswith("/" + group.name + "/")
+    for process in (pid, child):
+        fields = dict(
+            line.split(":", 1)
+            for line in (Path("/proc") / str(process) / "status")
+            .read_text()
+            .splitlines()
+            if ":" in line
+        )
+        assert (
+            fields["Uid"].split() == ["65534"] * 4
+            and fields["NoNewPrivs"].strip() == "1"
+        )
+        assert guard._process_group(process) == identity["ControlGroup"]
+    return identity, [(pid, product._ticks(pid)), (child, product._ticks(child))]
+
+
+def start_gateway_barrier(python, grant, group, base):
+    """Move a gated synthetic gateway into the fixture's actual attempt slice."""
+    helper = product.stage_gateway_exec()
+    target = base / "source/clean-room/tests/fixtures/harness_gateway_exec_target"
+    program = os.open(target, os.O_RDONLY | os.O_CLOEXEC)
+    socket_path = Path("/var/lib/sfactory-harness/gw") / (
+        hashlib.sha256(str(base).encode()).hexdigest() + ".sock"
+    )
+    bound = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    gate_r, gate_w = os.pipe()
+    ready_r, ready_w = os.pipe()
+    proc = None
+    leaf_identity = None
+    try:
+        bound.bind(str(socket_path))
+        os.chmod(socket_path, 0o660)
+        os.chown(socket_path, 2007, 2005)
+        sock_info, group_info = socket_path.lstat(), group.stat()
+        config = {
+            "gateway_uid": 2007,
+            "gateway_gid": 2007,
+            "broker_gid": 2005,
+            "owner_pid": os.getpid(),
+            "owner_ticks": product._ticks(os.getpid()),
+            "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            "cgroup_path": str(group),
+            "cgroup_dev": group_info.st_dev,
+            "cgroup_ino": group_info.st_ino,
+            "socket_path": str(socket_path),
+            "socket_fd": bound.fileno(),
+            "socket_dev": sock_info.st_dev,
+            "socket_ino": sock_info.st_ino,
+            "program_fd": program,
+            "program_sha256": digest(target),
+            "gate_fd": gate_r,
+            "ready_fd": ready_w,
+            "deadline_ms": time.time_ns() // 1000000 + 15000,
+        }
+        proc = subprocess.Popen(
+            [python, "-I", "-B", f"/proc/self/fd/{helper}", json.dumps(config)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            pass_fds=(helper, program, bound.fileno(), gate_r, ready_w),
+            user=2007,
+            group=2007,
+            extra_groups=[],
+            env={},
+            start_new_session=True,
+        )
+        os.close(gate_r)
+        gate_r = None
+        os.close(ready_w)
+        ready_w = None
+        ready = select.select([ready_r], [], [], 5)[0] and os.read(ready_r, 1) == b"R"
+        if not ready:
+            if proc.poll() is not None:
+                raise RuntimeError(proc.stderr.read().decode(errors="replace"))
+            raise RuntimeError("gateway barrier readiness timeout")
+        assert proc.poll() is None
+        case = base / "case/state" / grant["attempt_id"]
+        scope = json.loads((case / "owner-scope.json").read_bytes())["scope_sha256"]
+        intent = {
+            "grant_sha256": product.sha(grant),
+            "scope_sha256": scope,
+            "gateway_uid": 2007,
+        }
+        product.store(case / "gateway-leaf-intent.json", intent)
+
+        def record_leaf(identity):
+            product.store(
+                case / "gateway-leaf-created.json", {"intent": intent, "leaf": identity}
+            )
+
+        for changed_grant, changed_uid in (
+            (grant, 2008),
+            (grant | {"cgroup_ino": grant["cgroup_ino"] + 1}, 2007),
+        ):
+            try:
+                product.attach_gateway_child(
+                    changed_grant, proc, changed_uid, on_created=record_leaf
+                )
+            except product.SupervisorRefused:
+                pass
+            else:
+                raise RuntimeError("changed child or cgroup accepted")
+            assert not (group / "gateway").exists()
+        attached = product.attach_gateway_child(
+            grant, proc, 2007, on_created=record_leaf
+        )
+        leaf = Path(attached["path"])
+        leaf_identity = (attached["dev"], attached["ino"])
+        membership = (Path("/proc") / str(proc.pid) / "cgroup").read_text().strip()
+        assert membership == "0::" + str(leaf).removeprefix("/sys/fs/cgroup")
+        product.inspect_prepared_gateway(grant, attached, 2007)
+        for changed, changed_uid in (
+            (attached, 2008),
+            (attached | {"ino": attached["ino"] + 1}, 2007),
+        ):
+            try:
+                product.inspect_prepared_gateway(grant, changed, changed_uid)
+            except product.SupervisorRefused:
+                pass
+            else:
+                raise RuntimeError("changed prepared child or leaf accepted")
+        assert proc.poll() is None and os.write(gate_w, b"G") == 1
+        os.close(gate_w)
+        gate_w = None
+        assert select.select([proc.stdout], [], [], 5)[0]
+        assert proc.stdout.readline() == b"exec-ready\n"
+        return proc, leaf, leaf_identity
+    except BaseException:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        raise
+    finally:
+        for fd in (helper, program, gate_r, gate_w, ready_r, ready_w):
+            if fd is not None:
+                os.close(fd)
+        bound.close()
 
 
 def owner_server(path, notify, allow):
@@ -192,7 +409,16 @@ def supervisor_main(configuration):
         time.sleep(1)
 
 
-def controller(base, host_python, host_library, controller_library, fault):
+def controller(
+    base,
+    host_python,
+    host_library,
+    controller_library,
+    fault,
+    gateway_peer=False,
+    schema_four=False,
+    gateway_barrier=False,
+):
     assert os.geteuid() == 0 and base.is_absolute()
     assert str(base).startswith("/var/lib/sfactory-harness/qualification-")
     assert (base / MARKER).read_text() == MARKER + "\n"
@@ -337,12 +563,22 @@ def controller(base, host_python, host_library, controller_library, fault):
         "systemd_library": host_library,
         "systemd_library_sha256": digest(host_library),
     }
+    if schema_four:
+        config.update(
+            schema=4,
+            gateway_uid=2007,
+            gateway_executable_sha256="a" * 64,
+            gateway_socket_sha256=product.GATEWAY_SOCKET_SHA256,
+        )
     configuration.unlink()
     product.store(configuration, config)
     unit = "sfactoryguard" + hashlib.sha256(str(base).encode()).hexdigest() + ".service"
     started = None
     parent = None
     guard_ready = None
+    gateway = None
+    barrier = None
+    guard_stopped = False
     try:
         with guard.SystemdManager(
             controller_library, digest(controller_library)
@@ -394,6 +630,12 @@ def controller(base, host_python, host_library, controller_library, fault):
         assert limits["memory.max"] == "268435456" and limits["pids.max"] == "32"
         quota, period = map(int, limits["cpu.max"].split())
         assert quota == period
+        if gateway_peer:
+            gateway = start_gateway_peer(controller_library, host_python, group, base)
+        if gateway_barrier:
+            # The controller runs in an isolated container; host_python is for
+            # PID1 services on the host and lacks libraries inside that image.
+            barrier = start_gateway_barrier(sys.executable, grant, group, base)
         if fault == "owner-loss":
             kill_service_group(controller_library, parent)
         elif fault == "guard-crash":
@@ -436,14 +678,46 @@ def controller(base, host_python, host_library, controller_library, fault):
             assert product._owner_alive(guard_ready["pid"], guard_ready["ticks"])
         assert "populated 0" in (group / "cgroup.events").read_text().splitlines()
         assert (group / "cgroup.freeze").read_text().strip() == "1"
+        if gateway_peer:
+            assert all(
+                not product._owner_alive(pid, ticks) for pid, ticks in gateway[1]
+            )
+            observed_gateway = snapshot(controller_library, gateway[0]["Id"])
+            assert observed_gateway["InvocationID"] == gateway[0]["InvocationID"]
+            assert (
+                observed_gateway["MainPID"] == 0
+                and observed_gateway["ActiveState"] != "active"
+            )
+        if gateway_barrier:
+            assert barrier[0].wait(timeout=5) == -signal.SIGKILL
         os.write(release, b"A")
         deadline = time.monotonic() + 5
         while not (saved / "owner-revoked.json").exists():
             assert time.monotonic() < deadline
             time.sleep(0.02)
+        while not (saved / "cleanup.json").exists():
+            assert time.monotonic() < deadline, "guard cleanup did not complete"
+            time.sleep(0.02)
         assert (saved / "execution-fenced.json").exists() and (
             saved / "cleanup.json"
         ).exists()
+        # Keep the exact slice and fixture owner available until PID1 has run
+        # ExecStopPost. Retiring the slice here races that second cleanup pass.
+        if fault == "owner-loss":
+            deadline = time.monotonic() + 35
+            while True:
+                final_guard = terminal_snapshot(controller_library, guard_ready["unit"])
+                if final_guard["ActiveState"] in ("inactive", "failed"):
+                    break
+                assert time.monotonic() < deadline, "guard stop-post did not finish"
+                time.sleep(0.05)
+            assert final_guard["ActiveState"] == "inactive", final_guard
+            assert (
+                final_guard["MainPID"] == 0
+                and not final_guard["ControlGroup"]
+                and final_guard["Result"] == "success"
+            )
+            guard_stopped = True
         result = {
             "schema": 1,
             "component_only": True,
@@ -457,6 +731,8 @@ def controller(base, host_python, host_library, controller_library, fault):
             "lease_expired_with_live_supervisor": fault == "lease-expiry",
             "guard_cgroup_limits": limits,
             "exact_worker_fenced_and_removed": True,
+            "fixture_gateway_peer_and_child_fenced": gateway_peer,
+            "fixture_gateway_barrier_migrated_and_fenced": gateway_barrier,
             "synthetic_owner_revocation_acknowledged": True,
             "synthetic_catalog_registry_owner": True,
             "production_admission": False,
@@ -466,6 +742,7 @@ def controller(base, host_python, host_library, controller_library, fault):
             "guard_unit": guard_ready["unit"],
             "supervisor_unit": unit,
             "owned_worker_slice": group.name,
+            "fixture_gateway_unit": gateway[0]["Id"] if gateway else None,
             "source_sha256": {
                 p.name: digest(p)
                 for p in (Path(product.__file__), Path(guard.__file__), Path(__file__))
@@ -481,9 +758,18 @@ def controller(base, host_python, host_library, controller_library, fault):
             kill_service_group(controller_library, parent)
         os.close(release)
         os.close(notification)
+        if barrier is not None:
+            process, leaf, leaf_identity = barrier
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+            process.stdout.close()
+            process.stderr.close()
+            if guard_stopped:
+                assert not leaf.exists(), "guard did not reconcile the gateway leaf"
         # Unknown queued work retains its frozen cgroup and evidence.
         retained = state / attempt["attempt_id"] / "grant.json"
-        if retained.exists():
+        if retained.exists() and (fault != "owner-loss" or guard_stopped):
             retire_worker_slice(configuration, json.loads(retained.read_bytes()), group)
         with contextlib.suppress(ProcessLookupError):
             os.kill(owner, signal.SIGKILL)
@@ -510,6 +796,9 @@ def main():
     parser.add_argument("--host-python")
     parser.add_argument("--host-library")
     parser.add_argument("--controller-library")
+    parser.add_argument("--gateway-peer", action="store_true")
+    parser.add_argument("--schema-four", action="store_true")
+    parser.add_argument("--gateway-barrier", action="store_true")
     parser.add_argument(
         "--fault",
         choices=("owner-loss", "guard-crash", "lease-expiry"),
@@ -532,6 +821,9 @@ def main():
             args.host_library,
             args.controller_library,
             args.fault,
+            args.gateway_peer,
+            args.schema_four,
+            args.gateway_barrier,
         )
 
 

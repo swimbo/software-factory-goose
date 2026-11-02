@@ -234,12 +234,301 @@ class CleanupOutcomeTests(unittest.TestCase):
         from pathlib import Path
 
         root = object.__new__(RootSupervisor)
+        root.cfg = {"schema": 3}
         case = Path(directory)
         root._saved = Mock(return_value=case)
         root._docker = Mock(return_value=b"")
         root._kernel_scope = Mock()
         root._fence_execution = Mock()
         return root, case, {"attempt_id": "run_" + "a" * 64, "grant_id": "b" * 64}
+
+    def test_bound_gateway_intent_never_claims_cleanup(self):
+        import contextlib
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as d:
+            root, case, grant = self.make(d)
+            root.cfg = {"schema": 4}
+            (case / "gateway-bound.json").write_text("{}")
+            with patch(
+                "linux_supervisor.gateway_bind_lock",
+                return_value=contextlib.nullcontext(),
+            ):
+                with self.assertRaisesRegex(
+                    SupervisorRefused, "root_gateway_cleanup_unqualified"
+                ):
+                    root._cleanup(grant)
+            root._fence_execution.assert_called_once_with(grant)
+            root._docker.assert_not_called()
+            self.assertFalse((case / "cleanup.json").exists())
+
+    def test_gateway_leaf_cleanup_requires_durable_matching_receipts(self):
+        import contextlib
+        import json
+        import tempfile
+        from unittest.mock import Mock, patch
+        from linux_supervisor import sha
+
+        with tempfile.TemporaryDirectory() as d:
+            root, case, grant = self.make(d)
+            root.cfg = {"schema": 4, "gateway_uid": 2007}
+            root._saved_scope = Mock(return_value="c" * 64)
+            intent = {
+                "grant_sha256": sha(grant),
+                "scope_sha256": "c" * 64,
+                "gateway_uid": 2007,
+            }
+            leaf = {"path": "/public-fixture/gateway", "dev": 1, "ino": 2}
+            intent_path = case / "gateway-leaf-intent.json"
+            created_path = case / "gateway-leaf-created.json"
+            with (
+                patch(
+                    "linux_supervisor.gateway_bind_lock",
+                    return_value=contextlib.nullcontext(),
+                ),
+                patch(
+                    "linux_supervisor.protected",
+                    side_effect=lambda p, *a, **k: p.read_bytes(),
+                ),
+                patch(
+                    "linux_supervisor.gateway_leaf_absent", return_value=False
+                ) as absent,
+                patch("linux_supervisor.remove_fenced_gateway_leaf") as remove,
+            ):
+                created_path.write_text(json.dumps({"intent": intent, "leaf": leaf}))
+                with self.assertRaisesRegex(
+                    SupervisorRefused, "root_gateway_leaf_intent_changed"
+                ):
+                    root._cleanup(grant)
+                created_path.unlink()
+                intent_path.write_text(json.dumps(intent))
+                with self.assertRaisesRegex(
+                    SupervisorRefused, "root_gateway_leaf_cleanup_unqualified"
+                ):
+                    root._cleanup(grant)
+                absent.assert_called_once_with(grant)
+                self.assertFalse((case / "cleanup.json").exists())
+                created_path.write_text(
+                    json.dumps({"intent": intent | {"gateway_uid": 2008}, "leaf": leaf})
+                )
+                with self.assertRaisesRegex(
+                    SupervisorRefused, "root_gateway_leaf_receipt_changed"
+                ):
+                    root._cleanup(grant)
+                remove.assert_not_called()
+                created_path.write_text(json.dumps({"intent": intent, "leaf": leaf}))
+                root._cleanup(grant)
+                remove.assert_called_once_with(grant, leaf)
+                self.assertTrue((case / "cleanup.json").is_file())
+
+    def test_unhanded_bind_intent_can_reconcile_only_when_socket_absent(self):
+        import contextlib
+        import json
+        import tempfile
+        from unittest.mock import Mock, patch
+        from linux_supervisor import sha
+
+        with tempfile.TemporaryDirectory() as d:
+            root, case, grant = self.make(d)
+            grant["broker_uid"] = 2005
+            root.cfg = {"schema": 4, "gateway_uid": 2007}
+            root._saved_scope = Mock(return_value="c" * 64)
+            intent = {
+                "grant_sha256": sha(grant),
+                "scope_sha256": "c" * 64,
+                "gateway_uid": 2007,
+                "broker_gid": 2005,
+            }
+            (case / "gateway-bind-intent.json").write_text(json.dumps(intent))
+            with (
+                patch(
+                    "linux_supervisor.gateway_bind_lock",
+                    return_value=contextlib.nullcontext(),
+                ),
+                patch(
+                    "linux_supervisor.protected",
+                    side_effect=lambda p, *a, **k: p.read_bytes(),
+                ),
+                patch(
+                    "linux_supervisor.gateway_socket_absent", return_value=False
+                ) as absent,
+            ):
+                with self.assertRaisesRegex(
+                    SupervisorRefused, "root_gateway_cleanup_unqualified"
+                ):
+                    root._cleanup(grant)
+                self.assertFalse((case / "gateway-absent.json").exists())
+                root._docker.assert_not_called()
+                absent.return_value = True
+                root._cleanup(grant)
+                root._cleanup(grant)
+            self.assertEqual(
+                json.loads((case / "gateway-absent.json").read_text()),
+                {"grant_sha256": sha(grant), "state": "absent_before_handoff"},
+            )
+            self.assertTrue((case / "cleanup.json").is_file())
+
+    def test_mismatched_bind_intent_never_reconciles(self):
+        import contextlib
+        import tempfile
+        from unittest.mock import Mock, patch
+
+        with tempfile.TemporaryDirectory() as d:
+            root, case, grant = self.make(d)
+            grant["broker_uid"] = 2005
+            root.cfg = {"schema": 4, "gateway_uid": 2007}
+            root._saved_scope = Mock(return_value="c" * 64)
+            (case / "gateway-bind-intent.json").write_text("{}")
+            with (
+                patch(
+                    "linux_supervisor.gateway_bind_lock",
+                    return_value=contextlib.nullcontext(),
+                ),
+                patch(
+                    "linux_supervisor.protected",
+                    side_effect=lambda p, *a, **k: p.read_bytes(),
+                ),
+                patch("linux_supervisor.gateway_socket_absent") as absent,
+            ):
+                with self.assertRaisesRegex(
+                    SupervisorRefused, "root_gateway_bind_intent_changed"
+                ):
+                    root._cleanup(grant)
+                absent.assert_not_called()
+                self.assertFalse((case / "cleanup.json").exists())
+
+    def test_created_unhanded_socket_requires_matching_intent_and_identity(self):
+        import contextlib
+        import json
+        import tempfile
+        from unittest.mock import Mock, patch
+        from linux_supervisor import sha
+
+        with tempfile.TemporaryDirectory() as d:
+            root, case, grant = self.make(d)
+            grant["broker_uid"] = 2005
+            root.cfg = {"schema": 4, "gateway_uid": 2007}
+            root._saved_scope = Mock(return_value="c" * 64)
+            intent = {
+                "grant_sha256": sha(grant),
+                "scope_sha256": "c" * 64,
+                "gateway_uid": 2007,
+                "broker_gid": 2005,
+            }
+            identity = {"path": "/public-fixture.sock", "dev": 1, "ino": 2}
+            (case / "gateway-bind-intent.json").write_text(json.dumps(intent))
+            created = case / "gateway-created.json"
+            created.write_text(
+                json.dumps(
+                    {"intent": intent | {"gateway_uid": 2008}, "socket": identity}
+                )
+            )
+            with (
+                patch(
+                    "linux_supervisor.gateway_bind_lock",
+                    return_value=contextlib.nullcontext(),
+                ),
+                patch(
+                    "linux_supervisor.protected",
+                    side_effect=lambda p, *a, **k: p.read_bytes(),
+                ),
+                patch("linux_supervisor.remove_unhanded_gateway_socket") as remove,
+            ):
+                with self.assertRaisesRegex(
+                    SupervisorRefused, "root_gateway_created_receipt_changed"
+                ):
+                    root._cleanup(grant)
+                remove.assert_not_called()
+                created.write_text(json.dumps({"intent": intent, "socket": identity}))
+                root._cleanup(grant)
+                root._cleanup(grant)
+            self.assertEqual(remove.call_count, 2)
+            remove.assert_called_with(grant["attempt_id"], identity)
+            self.assertTrue((case / "gateway-absent.json").is_file())
+            self.assertTrue((case / "cleanup.json").is_file())
+
+    def test_orphaned_socket_creation_receipt_never_claims_cleanup(self):
+        import contextlib
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as d:
+            root, case, grant = self.make(d)
+            root.cfg = {"schema": 4}
+            (case / "gateway-created.json").write_text("{}")
+            with patch(
+                "linux_supervisor.gateway_bind_lock",
+                return_value=contextlib.nullcontext(),
+            ):
+                with self.assertRaisesRegex(
+                    SupervisorRefused, "root_gateway_bind_intent_changed"
+                ):
+                    root._cleanup(grant)
+            root._docker.assert_not_called()
+            self.assertFalse((case / "cleanup.json").exists())
+
+    def test_reconciliation_rechecks_absence_after_daemon_failure(self):
+        import contextlib
+        import json
+        import tempfile
+        from unittest.mock import Mock, patch
+        from linux_supervisor import sha
+
+        with tempfile.TemporaryDirectory() as d:
+            root, case, grant = self.make(d)
+            grant["broker_uid"] = 2005
+            root.cfg = {"schema": 4, "gateway_uid": 2007}
+            root._saved_scope = Mock(return_value="c" * 64)
+            intent = {
+                "grant_sha256": sha(grant),
+                "scope_sha256": "c" * 64,
+                "gateway_uid": 2007,
+                "broker_gid": 2005,
+            }
+            (case / "gateway-bind-intent.json").write_text(json.dumps(intent))
+            root._docker.side_effect = OSError("fixture daemon unavailable")
+            with (
+                patch(
+                    "linux_supervisor.gateway_bind_lock",
+                    return_value=contextlib.nullcontext(),
+                ),
+                patch(
+                    "linux_supervisor.protected",
+                    side_effect=lambda p, *a, **k: p.read_bytes(),
+                ),
+                patch(
+                    "linux_supervisor.gateway_socket_absent", side_effect=[True, False]
+                ),
+            ):
+                with self.assertRaises(OSError):
+                    root._cleanup(grant)
+                self.assertTrue((case / "gateway-absent.json").is_file())
+                with self.assertRaisesRegex(
+                    SupervisorRefused, "root_gateway_cleanup_unqualified"
+                ):
+                    root._cleanup(grant)
+            self.assertFalse((case / "cleanup.json").exists())
+            root._docker.assert_called_once()
+
+    def test_concurrent_gateway_bind_cannot_claim_cleanup(self):
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as d:
+            root, case, grant = self.make(d)
+            root.cfg = {"schema": 4}
+            with patch(
+                "linux_supervisor.gateway_bind_lock",
+                side_effect=SupervisorRefused("root_gateway_bind_busy"),
+            ):
+                with self.assertRaisesRegex(
+                    SupervisorRefused, "root_gateway_bind_busy"
+                ):
+                    root._cleanup(grant)
+            root._fence_execution.assert_called_once_with(grant)
+            root._docker.assert_not_called()
+            self.assertFalse((case / "cleanup.json").exists())
 
     def test_known_removed_container_cleanup_is_idempotent(self):
         import tempfile

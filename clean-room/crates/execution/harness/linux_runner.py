@@ -116,6 +116,8 @@ def linux_profiles(goose, host, normalizer, **configuration):
             "linux_goose_runtime.py",
             "linux_worker.py",
             "linux_supervisor.py",
+            "linux_gateway_socket.py",
+            "linux_gateway_exec.py",
             "linux_service_guard.py",
             "linux_worker_image.py",
             "linux-worker.Dockerfile",
@@ -306,6 +308,8 @@ class PrivateRootSupervisorClient(PrivateSpendingClient):
             method
             in (
                 "admit",
+                "scope_preimage_v2",
+                "gateway_peer_v1",
                 "authorize_tool",
                 "close",
                 "prepare",

@@ -631,3 +631,59 @@ The protected broker transport now binds each reserved call ID to its exact atte
 ### Phase 11A capture-admission qualification matrix — 2026-11-01
 
 The protected-gateway qualification matrix now records the synthetic capture-admission, request-custody and service-guard boundary results together with the intentionally blocked paid benchmark state. Both declared gateway and guard discovery commands pass 14 tests with zero failures. The explicit cap approval remains budget policy only: candidate disabled/unregistered, production custody and all-path charge bounds unpassed, and paid attempts remain 0/120. See verification/2026-11-01-phase-11a-qualification-matrix.md. No provider call, production mutation or admission occurred.
+
+### Phase 11A gateway protocol qualification — 2026-11-01
+
+Resumed from the published parser checkpoint. Seven parser tests and four existing governed-call/native-HTTP groups now pass on the composed Linux source. A surviving digest-check mutant exposed a masked negative case; the added same-size content substitution rejects it. Three isolated call-binding mismatch cases close the review's remaining test gap. Ten overlay guard mutations are behaviorally rejected; production parser source is unchanged. Seven-lens dedicated source review completed without retained findings. See verification/2026-11-01-gateway-protocol.md and adjacent receipts. The parser remains unwired: private exchange/bootstrap/current-route custody, provider bounds, remaining launch/loss gates and120actual attempts remain required. Live0/120, candidate disabled and caps unchanged.
+
+### Phase 11A actual chat decoder characterization — 2026-11-01
+
+The isolated composed Linux transport's actual chat decoder accepts the public auto-route fixture, retains provider resolution for routing plugins, and maps max_tokens128 to MaxCompletionTokens128. See verification/2026-11-01-gateway-chat-decoder.md. This source-only test does not implement private ingress, establish provider bounds or admit production. Live0/120, candidate off and caps unchanged.
+
+### Phase 11A chat decoder adapter checkpoint — 2026-11-01
+
+A source-only gateway adapter validates the frozen envelope before invoking Bifrost's existing chat decoder. Two new fixture cases and the existing protocol/governed semantic-embedding tests pass on the composed Linux stage; test-first missing-symbol failure was observed. Published Bifrost checkpoint `76e71ae` is in progress: dedicated source review, source installer, private listener, owner acquisition, capture closure, provider charge bounds and launch gates remain open. No hosted calls; live0/120, candidate disabled, caps unchanged.
+
+### Phase 11A decoder fidelity review — 2026-11-01
+
+The source-only decoder adapter now has native tests for the exact public Unicode/HTML message, ordered non-empty tool descriptions and schema semantics, stream usage/tool-choice parameters, and sanitized refusal when a validly bound request fails the actual decoder. All gateway tests pass. Six-lens source review found no actionable issues. See verification/2026-11-01-gateway-decode-adapter.md and adjacent receipts. Source installer, private listener, owner acquisition, capture closure, provider charge bounds and launch gates remain open; no hosted calls, live0/120, candidate disabled and caps unchanged.
+
+### Phase 11A gateway completion witness pause — 2026-11-01
+
+Bifrost source checkpoint `be86704` adds a Linux completion witness and installer for actual middleware/stream handling. Isolated witness and real handler fixture tests pass, including race detection; unpatched controls fail the protected cases, and a fresh installer reconstruction matches the tested files. Independent review was interrupted and has no final receipt. Resume by independently testing original-owner cancellation, checking installer order against `patch_native_ingress.py`, and completing review. This does not establish a private listener, physical closure, production custody or admission. Provider all-path charge bounds and launch/loss qualification remain open. Paused with 0/120 live attempts, candidate disabled, and $5/UTC-day and $0.75/permanent-task caps unchanged.
+
+### Phase 11A protected stream failure — 2026-11-01
+
+Resumed from the witness checkpoint. Full source review confirmed two P1 false-success paths: a stream hook error could skip later hooks and a serialization failure could drop a chunk before `[DONE]`. Bifrost source fix `cde48ea` fails the protected stream with a generic error and preserves post-hook/trace cleanup. Real-handler red/green and discriminating failure-signal tests, original-owner cancellation controls, combined native-ingress/gateway and race tests pass; focused review rechecked the fix. See verification/2026-11-01-gateway-completion.md. Private exchange/bootstrap, physical authorization and capture closure, provider charge bounds, launch gates and all 120 attempts remain open. Live 0/120; candidate disabled; caps unchanged.
+
+### Phase 11A combined guard loss — 2026-11-01
+
+Source test `c54ca81` exercises actual guard/revoke/cleanup control flow with temporary receipts under simultaneous Docker and owner outage and an unacknowledged create. System boundaries are mocked; native outage qualification remains open. Focused tests and two negative controls pass, independent source review found no actionable issues, and the configured full harness passed 209 tests with six skips. See verification/2026-11-01-guard-combined-loss.md. Live 0/120; candidate disabled; caps unchanged.
+
+### Phase 11A private exchange source — 2026-11-01
+
+Bifrost `a3869c5` adds the uninstalled private exchange draft, with concrete owner acquisition/capture interfaces, bounded broker protocol and poisoned unknown outcomes. A distinct-UID native fixture passed on an earlier build with synthetic route/witness/provider/acknowledgements; actual inference and real wallet are not proven. Independent review found heartbeat and event-boundary defects; both were fixed and independently rechecked, with final Linux race tests passing. Factory `a132daf` fixes the same SSE framing boundary before normalization; full configured harness 209 run/six skipped, followed by focused stronger test validation. See verification/2026-11-01-private-exchange.md. Production startup, auth/route custody, final-wire provider bounds and process cleanup remain open; 0/120 live, candidate disabled, caps unchanged.
+
+### Phase 11A actual handler exchange fixture — 2026-11-01
+
+Bifrost test `11cc25a` passed a distinct-UID isolated positive path through the actual private exchange, registered completion handler/middleware, core and local HTTP provider transport, physical record and concrete owner/capture clients. Expected content and both usage counts were asserted. Routing, provider, authorizer and broker/capture services remain synthetic; the services do not check gateway peer or persist a wallet. Independent source review found no actionable defects and records the native failure/cleanup and production limits. See verification/2026-11-01-actual-exchange.md. Production governance, wallet custody, route/auth bootstrap, provider charge bounds, loss/watchdog and actual 120 attempts remain open; live 0/120, candidate disabled and caps unchanged.
+
+### Phase 11A exact exchange source build — 2026-11-01
+
+Bifrost `d7cf775` adds the pinned disposable-stage exchange installer; seven local and Linux tests pass, including a review-discovered unreadable-directory refusal fixed after the original review. Fresh exact-source gateway tests/package builds pass. Genuine pinned UI built/typechecked in a network-none container after lock-verified public dependency acquisition, and an offline main executable built without running it. See verification/2026-11-01-exchange-installer.md for build hashes, controlled-stage assumptions and evidence. No listener or production admission was enabled; provider bounds, route/auth custody, watchdog and 120 live attempts remain open. Candidate disabled; 0/120, caps unchanged.
+
+### Phase 11A gateway governance visibility — 2026-11-01
+
+Bifrost test `6b07584` characterizes a public context-only virtual key through actual mandatory governance and transport hooks. The missing key is specifically denied with 401/`virtual_key_required` before the local provider; each tested hook can read the context key even though fixture headers/provider headers/observed logger did not expose it. Fixture owner, authorizer, plugins and logger are synthetic. Source review identified and prompted a stronger denial assertion; final isolated Linux test passes. See verification/2026-11-01-gateway-vk-visibility.md. Production plugin/log/credential custody and startup/warmup ownership remain open, as do provider bounds, launch gates and all 120 attempts; candidate disabled and caps unchanged.
+
+### Phase 11A rated live-denial coverage — 2026-11-01
+
+Factory test `54095b9` covers the separately approved audited usage-rated live branch: permissive metadata and a valid rated receipt still deny before launch, journal, provider or collector. The 13-test module, guard-removal negative control and independent source review pass. See verification/2026-11-01-rated-live-deny.md for the missing protected startup and final-wire authority map. This is synthetic coverage, not production admission. Live 0/120; candidate disabled; caps unchanged.
+
+### Phase 11A Root scope preimage — 2026-11-01
+
+Factory `24852fc` adds a versioned broker-only Root scope-preimage read tied to the existing prepared grant, saved wallet-acknowledged hash, current catalog/lease, Rust-compatible digest, route interval and absence of terminal markers. It makes no wallet call and is data only, not a liveness or spending grant. Review found two original currentness gaps; tests reproduced them and the final checks passed focused recheck. Actual-wallet rated digest test passes; full configured Python harness 216 run/six skipped. Native Root-socket/catalog qualification, gateway v2 binding, provider bounds and production startup remain open. See verification/2026-11-01-scope-preimage.md. Live 0/120, candidate disabled, caps unchanged.
+
+### Phase 11A versioned scope handshake — 2026-11-01
+
+Factory `81b795e` and Bifrost `79e7c73` carry and independently verify the Root scope preimage through explicit v2 acquisition while preserving one-use begin and explicit legacy test mode. Go review found scope/route expiration could be crossed after begin; the corrected context clamps to their verified expiry, with red/green and race tests. Factory review identified masked route/tariff checks; independent guard-removal tests now discriminate them. Full factory harness 225 run/six skipped, Go gateway/handler and owner race tests, and synthetic distinct-UID v1/v2 native fixtures pass. See verification/2026-11-01-scope-v2-handshake.md. Real Root/broker/wallet socket join, separate Root lease, provider bounds, startup/auth/cleanup and 120 live attempts remain open; candidate disabled and caps unchanged.

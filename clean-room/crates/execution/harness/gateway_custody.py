@@ -8,12 +8,14 @@ never reserves money, issues leases, dispatches inference or enables a candidate
 
 import copy
 import os
+import select
 from pathlib import Path
 import socket
 import socketserver
 import sqlite3
 import stat
 import struct
+import sys
 import threading
 import http.server
 
@@ -33,6 +35,7 @@ from usage_rating import UsageRatedCollector
 
 LIMIT = 65536
 MAX_ROOTS = 4096
+MAX_PEER_PINS = 64
 MAX_STORAGE = 128 * 1024 * 1024
 ROOT_KEYS = frozenset(CaptureBinding.__dataclass_fields__) - {
     "physical_manifest_sha256"
@@ -60,6 +63,61 @@ def encoded(value):
     raw = canonical(value)
     require(len(raw.encode()) <= LIMIT, "capture_overflow")
     return raw
+
+
+def gateway_peer_ticks(pid):
+    """Unknown process identity is usable only by non-live rehearsal."""
+    from linux_supervisor import _ticks
+
+    try:
+        proc_pid = int(Path("/proc/self/stat").read_text().split(" ", 1)[0])
+        if proc_pid != os.getpid():
+            return None
+        return _ticks(pid)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def gateway_socket_pidfd(conn, peer_pid):
+    """Linux SO_PEERPIDFD returns a handle to the connected socket's peer."""
+    if sys.platform != "linux" or os.uname().machine not in ("x86_64", "aarch64"):
+        return None
+    try:
+        fd = conn.getsockopt(socket.SOL_SOCKET, 77)  # Linux UAPI SO_PEERPIDFD
+        if type(fd) is not int or fd < 0:
+            return None
+        try:
+            os.set_inheritable(fd, False)
+            info = (Path("/proc/self/fdinfo") / str(fd)).read_text().splitlines()
+            pids = [
+                line.split(":", 1)[1].strip()
+                for line in info
+                if line.startswith("Pid:")
+            ]
+            if (
+                os.readlink("/proc/self/fd/" + str(fd)) != "anon_inode:[pidfd]"
+                or pids != [str(peer_pid)]
+                or not gateway_peer_alive(fd)
+            ):
+                os.close(fd)
+                return None
+        except Exception:
+            os.close(fd)
+            return None
+        return fd
+    except OSError:
+        return None
+
+
+def gateway_peer_alive(fd):
+    if type(fd) is not int or fd < 0:
+        return False
+    try:
+        poll = select.poll()
+        poll.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+        return not poll.poll(0)
+    except (OSError, ValueError):
+        return False
 
 
 class GatewayAcquisitionAuthority:
@@ -110,7 +168,44 @@ class GatewayAcquisitionAuthority:
             )
             self.roots[key] = [copy.deepcopy(root), copy.deepcopy(call), "armed"]
 
+    def arm_v2(self, binding, call, scope, root_deadline_ms, *, verify=None):
+        # The authenticated broker must relay Root's deadline honestly; it is a
+        # snapshot, not a signature or a live revocation channel. This adds no
+        # spending authority; the gateway independently verifies the scope hash.
+        from linux_supervisor import factory_scope_digest
+
+        try:
+            require(
+                type(scope) is dict
+                and type(root_deadline_ms) is int
+                and 0
+                < root_deadline_ms
+                <= min(scope["expires_at_ms"], scope["route"]["valid_until_ms"])
+                and factory_scope_digest(scope) == binding["scope_sha256"]
+                and scope["route"]["route_sha256"] == binding["route_sha256"]
+                and scope["route"].get("usage_tariff_sha256")
+                == binding["tariff_sha256"]
+                and (verify is None or callable(verify))
+                and len(encoded(scope).encode()) <= LIMIT,
+                "gateway_scope_changed",
+            )
+        except Exception:
+            raise ControlRefused("gateway_scope_changed") from None
+        with self.lock:
+            self.arm(binding, call)
+            self.roots[payload_sha256(binding)].extend(
+                (copy.deepcopy(scope), root_deadline_ms, verify, 0, None, None)
+            )
+
     def acquire(self, uid, body):
+        return self._acquire(uid, body, version=1)
+
+    def acquire_v2(self, uid, body, *, pid=None, start_ticks=None, peer_fd=None):
+        return self._acquire(
+            uid, body, version=2, pid=pid, start_ticks=start_ticks, peer_fd=peer_fd
+        )
+
+    def _acquire(self, uid, body, *, version, pid=None, start_ticks=None, peer_fd=None):
         require(
             uid == self.uid and _keys(body, ("binding", "call")), "gateway_role_denied"
         )
@@ -123,11 +218,38 @@ class GatewayAcquisitionAuthority:
             state = self.roots.get(key)
             require(
                 state is not None
-                and state[0] == body["binding"]
-                and state[1] == body["call"]
-                and state[2] == "armed",
+                and encoded(state[0]) == encoded(body["binding"])
+                and encoded(state[1]) == encoded(body["call"])
+                and state[2] == "armed"
+                and len(state) == (3 if version == 1 else 9)
+                and (
+                    (pid is None and start_ticks is None)
+                    or (
+                        _integer(pid, 2, 2**31 - 1)
+                        and (start_ticks is None or _integer(start_ticks, 1, 2**63 - 1))
+                    )
+                ),
                 "gateway_root_unavailable",
             )
+            if version == 2 and peer_fd is not None:
+                require(
+                    gateway_peer_alive(peer_fd)
+                    and sum(
+                        1
+                        for value in self.roots.values()
+                        if len(value) == 9 and value[8] is not None
+                    )
+                    < MAX_PEER_PINS,
+                    "gateway_peer_pin_unavailable",
+                )
+                try:
+                    state[8] = os.dup(peer_fd)
+                    os.set_inheritable(state[8], False)
+                except Exception:
+                    if state[8] is not None:
+                        os.close(state[8])
+                        state[8] = None
+                    raise ControlRefused("gateway_peer_pin_unavailable") from None
             state[2] = "unknown"
             try:
                 require(
@@ -141,13 +263,96 @@ class GatewayAcquisitionAuthority:
                     "gateway_capture_open_unknown",
                 )
             except Exception:
+                if version == 2 and state[8] is not None:
+                    os.close(state[8])
+                    state[8] = None
                 raise ControlRefused("gateway_acquisition_unknown") from None
             state[2] = "acquired"
-            return {"root_sha256": key, "acquired": True}
+            if version == 2:
+                state[7] = (pid, start_ticks)
+            result = {"root_sha256": key, "acquired": True}
+            if version == 2:
+                result.update(
+                    schema=2, scope=copy.deepcopy(state[3]), root_deadline_ms=state[4]
+                )
+            return result
 
-    def dispatch(self, uid, method, body):
-        require(method == "acquire", "gateway_method_denied")
-        return self.acquire(uid, body)
+    def verify_physical_v2(self, uid, body, *, pid=None, start_ticks=None):
+        require(
+            uid == self.uid
+            and _keys(body, ("binding", "call", "physical_sequence", "physical_sha256"))
+            and type(body["binding"]) is dict
+            and set(body["binding"]) == ROOT_KEYS
+            and _integer(body["physical_sequence"], 0, 31)
+            and _digest(body["physical_sha256"]),
+            "gateway_physical_verification_denied",
+        )
+        key = payload_sha256(root_binding(body["binding"]))
+        with self.lock:
+            state = self.roots.get(key)
+            require(
+                state is not None
+                and len(state) == 9
+                and encoded(state[0]) == encoded(body["binding"])
+                and encoded(state[1]) == encoded(body["call"])
+                and state[2] == "acquired"
+                and callable(state[5])
+                and state[6] == body["physical_sequence"]
+                and state[7] == (pid, start_ticks),
+                "gateway_physical_verification_denied",
+            )
+            # Consume this sequence before either protected read. An unknown or
+            # lost acknowledgement can never authorize the same dispatch again.
+            state[6] += 1
+            try:
+                pinned = state[8] is not None
+                require(
+                    not pinned or gateway_peer_alive(state[8]), "gateway_peer_exited"
+                )
+                require(
+                    state[5](pid, start_ticks, pinned) is True,
+                    "gateway_physical_verification_unknown",
+                )
+                require(
+                    not pinned or gateway_peer_alive(state[8]), "gateway_peer_exited"
+                )
+            except Exception:
+                state[2] = "failed"
+                raise ControlRefused("gateway_physical_verification_unknown") from None
+            return {
+                "verified": True,
+                "root_sha256": key,
+                "physical_sequence": body["physical_sequence"],
+                "physical_sha256": body["physical_sha256"],
+            }
+
+    def retire(self, binding):
+        key = payload_sha256(root_binding(binding))
+        with self.lock:
+            state = self.roots.get(key)
+            require(
+                state is not None and encoded(state[0]) == encoded(binding),
+                "gateway_root_unavailable",
+            )
+            state[2] = "retired"
+            if len(state) == 9 and state[8] is not None:
+                fd, state[8] = state[8], None
+                os.close(fd)
+
+    def dispatch(self, uid, method, body, *, pid=None, start_ticks=None, peer_fd=None):
+        require(
+            method in ("acquire", "acquire_v2", "verify_physical_v2"),
+            "gateway_method_denied",
+        )
+        if method == "verify_physical_v2":
+            return self.verify_physical_v2(uid, body, pid=pid, start_ticks=start_ticks)
+        return (
+            self.acquire_v2(
+                uid, body, pid=pid, start_ticks=start_ticks, peer_fd=peer_fd
+            )
+            if method == "acquire_v2"
+            else self.acquire(uid, body)
+        )
 
 
 class CaptureStore:
@@ -567,15 +772,26 @@ class _CustodyHandler(http.server.BaseHTTPRequestHandler):
         self.connection.settimeout(5)
 
     def do_POST(self):
+        peer_fd = None
         try:
-            _, uid, _ = struct.unpack(
+            pid, uid, _ = struct.unpack(
                 "3i",
                 self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12),
             )
             method = self.path.removeprefix(self.server.prefix)
             require(
                 self.path == self.server.prefix + method
-                and method in ("open", "close", "closed", "audit", "acquire", "settle"),
+                and method
+                in (
+                    "open",
+                    "close",
+                    "closed",
+                    "audit",
+                    "acquire",
+                    "acquire_v2",
+                    "verify_physical_v2",
+                    "settle",
+                ),
                 "custody_method_denied",
             )
             lengths = self.headers.get_all("Content-Length", [])
@@ -592,10 +808,21 @@ class _CustodyHandler(http.server.BaseHTTPRequestHandler):
             raw = self.rfile.read(int(lengths[0]))
             require(len(raw) == int(lengths[0]), "custody_request_unknown")
             body = _decode(raw)
-            value = self.server.backend.dispatch(uid, method, body)
+            if self.server.prefix == "/gateway/":
+                start_ticks = gateway_peer_ticks(pid)
+                if method == "acquire_v2" and uid == self.server.backend.uid:
+                    peer_fd = gateway_socket_pidfd(self.connection, pid)
+                value = self.server.backend.dispatch(
+                    uid, method, body, pid=pid, start_ticks=start_ticks, peer_fd=peer_fd
+                )
+            else:
+                value = self.server.backend.dispatch(uid, method, body)
             output, code = encoded(value).encode(), 200
         except Exception:
             output, code = b'{"error":"custody_refused"}', 400
+        finally:
+            if peer_fd is not None:
+                os.close(peer_fd)
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(output)))

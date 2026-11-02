@@ -8,6 +8,9 @@ are retained; lost start acknowledgements never authorize another launch.
 """
 
 import copy
+from contextlib import contextmanager
+import errno
+import fcntl
 import hashlib
 import http.server
 import importlib.util
@@ -16,6 +19,8 @@ import os
 import re
 from pathlib import Path
 import secrets
+import select
+import signal
 import socket
 import socketserver
 import stat
@@ -37,7 +42,7 @@ from linux_runner import (
 )
 from protected_goose_runtime import sha
 from linux_goose_runtime import LINUX_GOOSE_BYTES, LINUX_GOOSE_SHA256
-from protected_spending_control import _decode, _no_acl
+from protected_spending_control import _decode, _ext4, _no_acl
 from factory_harness import canonical
 
 from linux_worker_image import WORKER_IMAGE
@@ -51,6 +56,10 @@ MOUNT_TARGETS = {
     "prompt": "/factory/prompt.txt",
     "relay": "/gate/relay.sock",
 }
+GATEWAY_SOCKET_SHA256 = (
+    "61f27706562c229da7fe704c1b5e6e3620d2f62fb82cfff4ea188c45d4813567"
+)
+GATEWAY_EXEC_SHA256 = "200f297d36c687056e682c8fa46183fd505ae36e4f22838e818f734b12679e26"
 
 
 class SupervisorRefused(LinuxRunnerRefused):
@@ -60,6 +69,659 @@ class SupervisorRefused(LinuxRunnerRefused):
 def require(value, reason):
     if not value:
         raise SupervisorRefused(reason)
+
+
+@contextmanager
+def gateway_bind_lock(case):
+    """Serialize binding and cleanup across the supervisor and PID1 guard."""
+    path = case / "gateway-bind.lock"
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        info = os.fstat(fd)
+        named = os.stat(path, follow_symlinks=False)
+        require(
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == 0
+            and info.st_nlink == 1
+            and stat.S_IMODE(info.st_mode) == 0o600
+            and (info.st_dev, info.st_ino) == (named.st_dev, named.st_ino),
+            "root_gateway_lock_changed",
+        )
+        _no_acl(fd)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise SupervisorRefused("root_gateway_bind_busy") from None
+        named = os.stat(path, follow_symlinks=False)
+        require(
+            (info.st_dev, info.st_ino) == (named.st_dev, named.st_ino),
+            "root_gateway_lock_changed",
+        )
+        yield
+    finally:
+        os.close(fd)
+
+
+def load_gateway_socket(expected):
+    """Load only bytes verified against the Root-owned socket-helper digest."""
+    require(expected == GATEWAY_SOCKET_SHA256, "root_gateway_socket_digest_invalid")
+    path = Path(__file__).with_name("linux_gateway_socket.py")
+    source = protected(path, 0o444, expected=expected)
+    namespace = {"__name__": "root_gateway_socket", "__file__": str(path)}
+    exec(compile(source, str(path), "exec"), namespace)
+    binder = namespace.get("bind_gateway_socket")
+    require(callable(binder), "root_gateway_socket_invalid")
+    return binder
+
+
+def stage_gateway_exec():
+    """Pin the reviewed pre-exec helper in an immutable anonymous descriptor.
+
+    A future launcher must pass this descriptor explicitly and execute it via
+    /proc/self/fd; this function neither creates a process nor grants authority.
+    """
+    path = Path(__file__).with_name("linux_gateway_exec.py")
+    source = protected(path, 0o444, expected=GATEWAY_EXEC_SHA256)
+    require(
+        hashlib.sha256(source).hexdigest() == GATEWAY_EXEC_SHA256,
+        "root_gateway_exec_changed",
+    )
+    fd = os.memfd_create("sfactory-gateway-exec", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        remaining = memoryview(source)
+        while remaining:
+            written = os.write(fd, remaining)
+            require(written > 0, "root_gateway_exec_stage_failed")
+            remaining = remaining[written:]
+        seals = (
+            fcntl.F_SEAL_WRITE
+            | fcntl.F_SEAL_GROW
+            | fcntl.F_SEAL_SHRINK
+            | fcntl.F_SEAL_SEAL
+        )
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, seals)
+        require(
+            fcntl.fcntl(fd, fcntl.F_GET_SEALS) == seals, "root_gateway_exec_seal_failed"
+        )
+        os.lseek(fd, 0, os.SEEK_SET)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def require_no_socket_copy(identity):
+    """Refuse while this supervisor retains a copy of the passed socket."""
+    for entry in os.listdir("/proc/self/fd"):
+        try:
+            info = os.fstat(int(entry))
+        except OSError as error:
+            if error.errno == errno.EBADF:
+                continue  # The enumerated descriptor can close during inspection.
+            raise
+        require(
+            not stat.S_ISSOCK(info.st_mode) or (info.st_dev, info.st_ino) != identity,
+            "root_gateway_socket_copy_retained",
+        )
+
+
+def attach_gateway_child(grant, process, uid, *, on_created):
+    """Move an unreaped, gated direct child into a fresh attempt-cgroup leaf.
+
+    The caller must hold the bind lock, current grant and guard, retain the
+    Popen object without concurrent waits, record intent before calling, recheck
+    authority before release, and fence/reconcile on any unknown result. This
+    function does not release the child or establish production authority.
+    """
+    pid = process.pid
+    path = grant["cgroup_path"]
+    require(
+        sys.platform == "linux"
+        and os.geteuid() == 0
+        and _integer(pid, 2, 2**31 - 1)
+        and _integer(uid, 1, 2**31 - 1)
+        and isinstance(path, str)
+        and path.startswith("/sys/fs/cgroup/")
+        and os.path.normpath(path) == path
+        and signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL,
+        "root_gateway_attach_invalid",
+    )
+    require(callable(on_created), "root_gateway_attach_invalid")
+    require(
+        Path("/proc/sys/kernel/random/boot_id").read_text().strip() == grant["boot_id"],
+        "root_gateway_attach_boot_changed",
+    )
+    parent_fd = os.open(
+        path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    )
+    pidfd = leaf_fd = None
+    try:
+        parent = os.fstat(parent_fd)
+        require(
+            parent.st_uid == 0
+            and not parent.st_mode & 0o022
+            and (parent.st_dev, parent.st_ino)
+            == (grant["cgroup_dev"], grant["cgroup_ino"]),
+            "root_gateway_attach_scope_changed",
+        )
+        pidfd = os.pidfd_open(pid, 0)
+        ticks = _ticks(pid)
+
+        def check_child():
+            try:
+                exited = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            except ChildProcessError:
+                raise SupervisorRefused("root_gateway_attach_child_changed") from None
+            fields = dict(
+                line.split(":", 1)
+                for line in (Path("/proc") / str(pid) / "status")
+                .read_text()
+                .splitlines()
+                if ":" in line
+            )
+            require(
+                exited is None
+                and _ticks(pid) == ticks
+                and fields.get("PPid", "").strip() == str(os.getpid())
+                and fields.get("Uid", "").split() == [str(uid)] * 4
+                and fields.get("NoNewPrivs", "").strip() == "1"
+                and fields.get("Seccomp", "").strip() == "2"
+                and all(
+                    int(fields.get(k, "-1").strip(), 16) == 0
+                    for k in ("CapInh", "CapPrm", "CapEff", "CapAmb")
+                ),
+                "root_gateway_attach_child_changed",
+            )
+
+        check_child()
+        os.mkdir("gateway", 0o755, dir_fd=parent_fd)
+        leaf_fd = os.open(
+            "gateway",
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+            dir_fd=parent_fd,
+        )
+        leaf = os.fstat(leaf_fd)
+        require(
+            leaf.st_uid == 0 and not leaf.st_mode & 0o022,
+            "root_gateway_attach_leaf_changed",
+        )
+        # Persist the exact inode before a process may enter the leaf. A crash
+        # before this acknowledgement leaves creation ambiguous and retained.
+        on_created({"path": path + "/gateway", "dev": leaf.st_dev, "ino": leaf.st_ino})
+        check_child()
+        control = os.open(
+            "cgroup.procs", os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=leaf_fd
+        )
+        try:
+            raw = str(pid).encode("ascii")
+            require(os.write(control, raw) == len(raw), "root_gateway_attach_unknown")
+        finally:
+            os.close(control)
+        check_child()
+        membership = (
+            (Path("/proc") / str(pid) / "cgroup").read_text().strip().splitlines()
+        )
+        parent_after = os.fstat(parent_fd)
+        named_leaf = os.stat("gateway", dir_fd=parent_fd, follow_symlinks=False)
+        require(
+            membership == ["0::" + path.removeprefix("/sys/fs/cgroup") + "/gateway"]
+            and (parent_after.st_dev, parent_after.st_ino)
+            == (parent.st_dev, parent.st_ino)
+            and (named_leaf.st_dev, named_leaf.st_ino) == (leaf.st_dev, leaf.st_ino),
+            "root_gateway_attach_unknown",
+        )
+        return {
+            "path": path + "/gateway",
+            "dev": leaf.st_dev,
+            "ino": leaf.st_ino,
+            "pid": pid,
+            "ticks": ticks,
+        }
+    finally:
+        for fd in (leaf_fd, pidfd, parent_fd):
+            if fd is not None:
+                os.close(fd)
+
+
+def remove_fenced_gateway_leaf(grant, identity):
+    """Remove only the recorded, empty leaf beneath the frozen grant cgroup."""
+    path = grant["cgroup_path"]
+    require(
+        type(identity) is dict
+        and set(identity) == {"path", "dev", "ino"}
+        and identity["path"] == path + "/gateway"
+        and _integer(identity["dev"], 1)
+        and _integer(identity["ino"], 1)
+        and Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        == grant["boot_id"],
+        "root_gateway_leaf_identity_changed",
+    )
+    parent = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    leaf = None
+    try:
+        info = os.fstat(parent)
+        require(
+            info.st_uid == 0
+            and not info.st_mode & 0o022
+            and (info.st_dev, info.st_ino)
+            == (grant["cgroup_dev"], grant["cgroup_ino"]),
+            "root_gateway_leaf_scope_changed",
+        )
+        for name, expected in (
+            ("cgroup.freeze", b"1"),
+            ("cgroup.events", b"populated 0"),
+        ):
+            control = os.open(
+                name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent
+            )
+            try:
+                raw = os.read(control, 4097)
+            finally:
+                os.close(control)
+            require(
+                len(raw) <= 4096 and expected in raw.strip().splitlines(),
+                "root_gateway_leaf_not_fenced",
+            )
+        try:
+            leaf = os.open(
+                "gateway",
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                dir_fd=parent,
+            )
+        except FileNotFoundError:
+            return
+        info = os.fstat(leaf)
+        require(
+            info.st_uid == 0
+            and not info.st_mode & 0o022
+            and (info.st_dev, info.st_ino) == (identity["dev"], identity["ino"]),
+            "root_gateway_leaf_identity_changed",
+        )
+        named = os.stat("gateway", dir_fd=parent, follow_symlinks=False)
+        require(
+            (named.st_dev, named.st_ino) == (info.st_dev, info.st_ino),
+            "root_gateway_leaf_identity_changed",
+        )
+        os.rmdir("gateway", dir_fd=parent)
+        try:
+            os.stat("gateway", dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        raise SupervisorRefused("root_gateway_leaf_cleanup_unknown")
+    finally:
+        if leaf is not None:
+            os.close(leaf)
+        os.close(parent)
+
+
+def gateway_leaf_absent(grant):
+    """Check absence only within the current boot and pinned cgroup inode."""
+    require(
+        Path("/proc/sys/kernel/random/boot_id").read_text().strip() == grant["boot_id"],
+        "root_gateway_leaf_scope_changed",
+    )
+    fd = os.open(
+        grant["cgroup_path"],
+        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+    )
+    try:
+        info = os.fstat(fd)
+        require(
+            info.st_uid == 0
+            and not info.st_mode & 0o022
+            and (info.st_dev, info.st_ino)
+            == (grant["cgroup_dev"], grant["cgroup_ino"]),
+            "root_gateway_leaf_scope_changed",
+        )
+        try:
+            os.stat("gateway", dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return True
+        return False
+    finally:
+        os.close(fd)
+
+
+def inspect_prepared_gateway(grant, child, uid):
+    """Check a direct, unreaped gated child and its exact live cgroup leaf."""
+    require(
+        type(child) is dict
+        and set(child) == {"path", "dev", "ino", "pid", "ticks"}
+        and child["path"] == grant["cgroup_path"] + "/gateway"
+        and _integer(child["pid"], 2, 2**31 - 1)
+        and _integer(child["ticks"], 1)
+        and _integer(child["dev"], 1)
+        and _integer(child["ino"], 1)
+        and _integer(uid, 1, 2**31 - 1)
+        and signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL,
+        "root_gateway_prepared_child_changed",
+    )
+    pid = child["pid"]
+    fd = os.pidfd_open(pid, 0)
+    parent = leaf = None
+    try:
+        try:
+            exited = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            raise SupervisorRefused("root_gateway_prepared_child_changed") from None
+        base = Path("/proc") / str(pid)
+        fields = dict(
+            line.split(":", 1)
+            for line in (base / "status").read_text().splitlines()
+            if ":" in line
+        )
+        membership = (base / "cgroup").read_text().strip().splitlines()
+        require(
+            exited is None
+            and _ticks(pid) == child["ticks"]
+            and fields.get("PPid", "").strip() == str(os.getpid())
+            and fields.get("Uid", "").split() == [str(uid)] * 4
+            and fields.get("Gid", "").split() == [str(uid)] * 4
+            and fields.get("NoNewPrivs", "").strip() == "1"
+            and fields.get("Seccomp", "").strip() == "2"
+            and all(
+                int(fields.get(k, "-1").strip(), 16) == 0
+                for k in ("CapInh", "CapPrm", "CapEff", "CapAmb")
+            )
+            and membership == ["0::" + child["path"].removeprefix("/sys/fs/cgroup")],
+            "root_gateway_prepared_child_changed",
+        )
+        parent = os.open(
+            grant["cgroup_path"],
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+        )
+        info = os.fstat(parent)
+        require(
+            info.st_uid == 0
+            and not info.st_mode & 0o022
+            and (info.st_dev, info.st_ino)
+            == (grant["cgroup_dev"], grant["cgroup_ino"]),
+            "root_gateway_prepared_scope_changed",
+        )
+        for name, expected in (("cgroup.freeze", b"0"), ("cgroup.events", b"frozen 0")):
+            control = os.open(
+                name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent
+            )
+            try:
+                raw = os.read(control, 4097)
+            finally:
+                os.close(control)
+            require(
+                len(raw) <= 4096 and expected in raw.strip().splitlines(),
+                "root_gateway_prepared_scope_changed",
+            )
+        leaf = os.open(
+            "gateway",
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+            dir_fd=parent,
+        )
+        info = os.fstat(leaf)
+        named = os.stat("gateway", dir_fd=parent, follow_symlinks=False)
+        require(
+            info.st_uid == 0
+            and not info.st_mode & 0o022
+            and (info.st_dev, info.st_ino) == (child["dev"], child["ino"])
+            and (named.st_dev, named.st_ino) == (info.st_dev, info.st_ino)
+            and _ticks(pid) == child["ticks"],
+            "root_gateway_prepared_scope_changed",
+        )
+    finally:
+        for descriptor in (leaf, parent, fd):
+            if descriptor is not None:
+                os.close(descriptor)
+
+
+@contextmanager
+def gateway_socket_parent(attempt_id):
+    """Hold Root-owned, non-writable ext4 ancestors during socket operations."""
+    require(
+        isinstance(attempt_id, str)
+        and re.fullmatch(r"run_[0-9a-f]{64}", attempt_id) is not None,
+        "root_gateway_attempt_invalid",
+    )
+    parent = Path("/var/lib/sfactory-harness/gw")
+    descriptors = []
+    try:
+        fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        descriptors.append(fd)
+        for part in (*parent.parts[1:], None):
+            info = os.fstat(fd)
+            require(
+                stat.S_ISDIR(info.st_mode)
+                and info.st_uid == 0
+                and not info.st_mode & 0o022,
+                "root_gateway_parent_changed",
+            )
+            _ext4(fd)
+            _no_acl(fd)
+            if part is not None:
+                fd = os.open(
+                    part,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    dir_fd=fd,
+                )
+                descriptors.append(fd)
+        yield fd, attempt_id[4:] + ".sock", str(parent / (attempt_id[4:] + ".sock"))
+    finally:
+        for fd in reversed(descriptors):
+            os.close(fd)
+
+
+def gateway_socket_absent(attempt_id):
+    """Read-only absence check beneath Root-owned, non-writable ext4 parents."""
+    with gateway_socket_parent(attempt_id) as (fd, name, _):
+        try:
+            os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return True
+        return False
+
+
+def remove_unhanded_gateway_socket(attempt_id, identity):
+    """Remove only the recorded inode; the caller must fence and hold the bind lock."""
+    with gateway_socket_parent(attempt_id) as (fd, name, path):
+        require(
+            type(identity) is dict
+            and set(identity) == {"path", "dev", "ino"}
+            and identity["path"] == path
+            and _integer(identity["dev"], 1)
+            and _integer(identity["ino"], 1),
+            "root_gateway_created_identity_invalid",
+        )
+        try:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            os.fsync(fd)
+            return
+        require(
+            stat.S_ISSOCK(info.st_mode)
+            and info.st_nlink == 1
+            and (info.st_dev, info.st_ino) == (identity["dev"], identity["ino"]),
+            "root_gateway_created_identity_changed",
+        )
+        os.unlink(name, dir_fd=fd)
+        os.fsync(fd)
+        try:
+            os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        raise SupervisorRefused("root_gateway_cleanup_unknown")
+
+
+def inspect_gateway_peer(grant, pid, start_ticks, uid, executable_sha256):
+    """Check a kernel-reported peer; this is not a launch or egress fence."""
+    require(
+        _integer(pid, 2, 2**31 - 1)
+        and _integer(start_ticks, 1, 2**63 - 1)
+        and _integer(uid, 1, 2**31 - 1)
+        and _digest(executable_sha256),
+        "root_gateway_peer_invalid",
+    )
+    base = Path("/proc") / str(pid)
+    ticks = _ticks(pid)
+    require(ticks == start_ticks, "root_gateway_peer_changed")
+    path = grant["cgroup_path"].removeprefix("/sys/fs/cgroup")
+
+    def snapshot():
+        fields = dict(
+            line.split(":", 1)
+            for line in (base / "status").read_text().splitlines()
+            if ":" in line
+        )
+        group = (base / "cgroup").read_text().strip().splitlines()
+        require(
+            fields.get("Uid", "").split() == [str(uid)] * 4
+            and fields.get("NoNewPrivs", "").strip() == "1"
+            and all(
+                int(fields.get(key, "-1").strip(), 16) == 0
+                for key in ("CapInh", "CapPrm", "CapEff", "CapAmb")
+            )
+            and len(group) == 1
+            and group[0].startswith("0::")
+            and (group[0][3:] == path or group[0][3:].startswith(path + "/")),
+            "root_gateway_peer_changed",
+        )
+        return fields["Uid"], fields["NoNewPrivs"], tuple(group)
+
+    before = snapshot()
+    fd = os.open(base / "exe", os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        require(
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == 0
+            and info.st_mode & 0o022 == 0
+            and 0 < info.st_size <= 536870912,
+            "root_gateway_executable_changed",
+        )
+        digest = hashlib.sha256()
+        remaining = info.st_size
+        while remaining:
+            block = os.read(fd, min(65536, remaining))
+            require(bool(block), "root_gateway_executable_changed")
+            digest.update(block)
+            remaining -= len(block)
+        require(not os.read(fd, 1), "root_gateway_executable_changed")
+        final = os.stat(base / "exe")
+        require(
+            digest.hexdigest() == executable_sha256
+            and (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+            == (final.st_dev, final.st_ino, final.st_size, final.st_mtime_ns)
+            and _owner_alive(pid, ticks)
+            and snapshot() == before,
+            "root_gateway_peer_changed",
+        )
+    finally:
+        os.close(fd)
+
+
+def require_broker_pid_namespace(pid):
+    """The broker's SO_PEERCRED PID and Root's /proc must use one namespace."""
+    require(_integer(pid, 2, 2**31 - 1), "root_broker_pid_namespace_changed")
+    proc_pid = int(Path("/proc/self/stat").read_text().split(" ", 1)[0])
+    require(proc_pid == os.getpid(), "root_broker_pid_namespace_changed")
+    broker = os.stat(Path("/proc") / str(pid) / "ns/pid")
+    own = os.stat("/proc/self/ns/pid")
+    require(
+        (broker.st_dev, broker.st_ino) == (own.st_dev, own.st_ino),
+        "root_broker_pid_namespace_changed",
+    )
+
+
+def factory_scope_digest(scope):
+    """Reproduce the wallet's ordered Rust scope encoding; grants no authority."""
+    fields = (
+        "task",
+        "attempt",
+        "generation",
+        "worker",
+        "lease_sha256",
+        "issued_at_ms",
+        "expires_at_ms",
+        "route",
+    )
+    route_fields = (
+        "route_sha256",
+        "review_sha256",
+        "valid_from_ms",
+        "valid_until_ms",
+        "max_request_bytes",
+        "max_output_tokens",
+        "components",
+    )
+    require(
+        type(scope) is dict and set(scope) == set(fields), "root_scope_preimage_invalid"
+    )
+    route = scope["route"]
+    require(
+        type(route) is dict
+        and set(route)
+        in (set(route_fields), set(route_fields) | {"usage_tariff_sha256"}),
+        "root_scope_preimage_invalid",
+    )
+
+    def valid_id(value):
+        return (
+            isinstance(value, str)
+            and re.fullmatch(r"[A-Za-z0-9_\-.:/]{1,256}", value) is not None
+        )
+
+    def number(value, maximum):
+        return type(value) is int and 1 <= value <= maximum
+
+    require(
+        all(valid_id(scope[k]) for k in ("task", "generation", "worker"))
+        and number(scope["attempt"], 2**32 - 1)
+        and _digest(scope["lease_sha256"])
+        and number(scope["issued_at_ms"], 253402300799999)
+        and number(scope["expires_at_ms"], 253402300799999)
+        and scope["issued_at_ms"] < scope["expires_at_ms"]
+        and _digest(route["route_sha256"])
+        and _digest(route["review_sha256"])
+        and (
+            route.get("usage_tariff_sha256") is None
+            or _digest(route["usage_tariff_sha256"])
+        )
+        and number(route["valid_from_ms"], 253402300799999)
+        and number(route["valid_until_ms"], 253402300799999)
+        and route["valid_from_ms"] < route["valid_until_ms"]
+        and number(route["max_request_bytes"], 1048576)
+        and number(route["max_output_tokens"], 1000000)
+        and type(route["components"]) is list
+        and 1 <= len(route["components"]) <= 32,
+        "root_scope_preimage_invalid",
+    )
+    components = []
+    seen, total = set(), 0
+    for item in route["components"]:
+        require(
+            type(item) is dict
+            and set(item) == {"id", "max_charge_microusd"}
+            and valid_id(item["id"])
+            and item["id"] not in seen
+            and number(item["max_charge_microusd"], 2**64 - 1),
+            "root_scope_preimage_invalid",
+        )
+        seen.add(item["id"])
+        total += item["max_charge_microusd"]
+        require(total <= 2**64 - 1, "root_scope_preimage_invalid")
+        components.append(
+            {"id": item["id"], "max_charge_microusd": item["max_charge_microusd"]}
+        )
+    ordered_route = {
+        "route_sha256": route["route_sha256"],
+        "review_sha256": route["review_sha256"],
+    }
+    if route.get("usage_tariff_sha256") is not None:
+        ordered_route["usage_tariff_sha256"] = route["usage_tariff_sha256"]
+    ordered_route.update({k: route[k] for k in route_fields[2:-1]})
+    ordered_route["components"] = components
+    ordered_scope = {k: scope[k] for k in fields[:-1]}
+    ordered_scope["route"] = ordered_route
+    raw = json.dumps(
+        ordered_scope, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    ).encode()
+    return hashlib.sha256(raw).hexdigest()
 
 
 def validate_catalog(entry, lease, attempt, admission, launch_recipe, *, now_ms):
@@ -547,37 +1209,47 @@ class RootSupervisor:
         )
         self.configuration = Path(configuration)
         self.cfg = _decode(protected(self.configuration, 0o600))
+        fields = {
+            "schema",
+            "recipe",
+            "runtime_root",
+            "catalog_root",
+            "catalog_sha256",
+            "state_root",
+            "socket_path",
+            "goose",
+            "worker_program",
+            "worker_program_sha256",
+            "worker_image",
+            "owner_socket",
+            "owner_service_uid",
+            "registry_gate",
+            "registry_gate_sha256",
+            "python",
+            "python_sha256",
+            "docker",
+            "docker_sha256",
+            "empty_docker_config",
+            "guard_program",
+            "guard_program_sha256",
+            "supervisor_program",
+            "supervisor_program_sha256",
+            "systemd_library",
+            "systemd_library_sha256",
+        }
         require(
-            set(self.cfg)
-            == {
-                "schema",
-                "recipe",
-                "runtime_root",
-                "catalog_root",
-                "catalog_sha256",
-                "state_root",
-                "socket_path",
-                "goose",
-                "worker_program",
-                "worker_program_sha256",
-                "worker_image",
-                "owner_socket",
-                "owner_service_uid",
-                "registry_gate",
-                "registry_gate_sha256",
-                "python",
-                "python_sha256",
-                "docker",
-                "docker_sha256",
-                "empty_docker_config",
-                "guard_program",
-                "guard_program_sha256",
-                "supervisor_program",
-                "supervisor_program_sha256",
-                "systemd_library",
-                "systemd_library_sha256",
-            }
-            and self.cfg["schema"] == 2
+            (
+                set(self.cfg) == fields
+                and self.cfg["schema"] == 2
+                or set(self.cfg)
+                == fields | {"gateway_uid", "gateway_executable_sha256"}
+                and self.cfg["schema"] == 3
+                or set(self.cfg)
+                == fields
+                | {"gateway_uid", "gateway_executable_sha256", "gateway_socket_sha256"}
+                and self.cfg["schema"] == 4
+            )
+            and type(self.cfg["schema"]) is int
             and self.cfg["worker_image"] == WORKER_IMAGE,
             "root_configuration_changed",
         )
@@ -612,6 +1284,29 @@ class RootSupervisor:
             not in (0, self.recipe["broker_uid"], self.recipe["worker_uid"]),
             "root_role_alias",
         )
+        if self.cfg["schema"] in (3, 4):
+            require(
+                _integer(self.cfg["gateway_uid"], 1, 2**31 - 1)
+                and self.cfg["gateway_uid"]
+                not in (
+                    self.recipe["broker_uid"],
+                    self.recipe["worker_uid"],
+                    self.cfg["owner_service_uid"],
+                )
+                and _digest(self.cfg["gateway_executable_sha256"]),
+                "root_gateway_identity_invalid",
+            )
+        if self.cfg["schema"] == 4:
+            require(
+                self.cfg["gateway_socket_sha256"] == GATEWAY_SOCKET_SHA256,
+                "root_gateway_socket_digest_invalid",
+            )
+            if not cleanup_only:
+                protected(
+                    Path(__file__).with_name("linux_gateway_socket.py"),
+                    0o444,
+                    expected=self.cfg["gateway_socket_sha256"],
+                )
         self.runtime, self.catalog, self.state = (
             Path(self.cfg[k]) for k in ("runtime_root", "catalog_root", "state_root")
         )
@@ -820,6 +1515,51 @@ class RootSupervisor:
             )
             return copy.deepcopy(control)
 
+    def scope_preimage_v2(self, body):
+        """Return a checked preimage, never a liveness or spending grant."""
+        require(
+            type(body) is dict
+            and set(body) == {"attempt", "scope_sha256"}
+            and type(body["attempt"]) is dict
+            and _digest(body["scope_sha256"]),
+            "root_scope_preimage_invalid",
+        )
+        attempt = body["attempt"]
+        with self.gate.admission(), self.guard:
+            case = self._case(attempt["attempt_id"])
+            intent = _decode(protected(case / "prepare-intent.json", 0o600))
+            require(intent["attempt"] == attempt, "root_scope_preimage_changed")
+            grant = _decode(protected(case / "grant.json", 0o600))
+            self._current(grant)
+            entry, lease = self._catalog(attempt, intent["admission"])
+            expected = body["scope_sha256"]
+            route = entry["scope"]["route"]
+            now = time.time_ns() // 1000000
+            deadline = min(
+                grant["expires_at_ms"],
+                lease["expires_at_ms"],
+                entry["control_grant"]["expires_at_ms"],
+                entry["scope"]["expires_at_ms"],
+                route["valid_until_ms"],
+            )
+            require(
+                type(deadline) is int
+                and now < deadline
+                and not os.path.lexists(case / "owner-revoked.json")
+                and not os.path.lexists(case / "finished.json")
+                and route["valid_from_ms"] <= now < route["valid_until_ms"]
+                and self._saved_scope(grant) == expected
+                and entry["scope_sha256"] == expected
+                and factory_scope_digest(entry["scope"]) == expected,
+                "root_scope_preimage_changed",
+            )
+            return {
+                "schema": 2,
+                "scope_sha256": expected,
+                "scope": copy.deepcopy(entry["scope"]),
+                "root_deadline_ms": deadline,
+            }
+
     def authorize_tool(self, body):
         require(
             set(body) == {"attempt", "scope_sha256", "name", "arguments_sha256"}
@@ -850,6 +1590,556 @@ class RootSupervisor:
                 arguments_sha256=body["arguments_sha256"],
                 allowed=True,
             )
+
+    def _bind_gateway_socket(self, grant):
+        """Bind once under the current grant; this does not launch a gateway."""
+        require(self.cfg.get("schema") == 4, "root_gateway_socket_unconfigured")
+        with self.gate.admission(), self.guard:
+            case = self._saved(grant)
+            with gateway_bind_lock(case):
+                case = self._current(grant)
+                scope_sha256 = self._saved_scope(grant)
+                self._kernel_scope(grant, empty=False)
+                ready = check_guard(self, grant)
+                require(
+                    ready["owner_pid"] == os.getpid()
+                    and ready["owner_ticks"] == _ticks(os.getpid()),
+                    "root_gateway_guard_owner_changed",
+                )
+                bind_gateway_socket = load_gateway_socket(
+                    self.cfg["gateway_socket_sha256"]
+                )
+                intent = {
+                    "grant_sha256": sha(grant),
+                    "scope_sha256": scope_sha256,
+                    "gateway_uid": self.cfg["gateway_uid"],
+                    "broker_gid": grant["broker_uid"],
+                }
+                store(case / "gateway-bind-intent.json", intent)
+                bound = None
+                created = None
+
+                def record_created(identity):
+                    nonlocal created
+                    require(
+                        created is None
+                        and type(identity) is dict
+                        and set(identity) == {"path", "dev", "ino"}
+                        and identity["path"]
+                        == "/var/lib/sfactory-harness/gw/"
+                        + grant["attempt_id"][4:]
+                        + ".sock"
+                        and _integer(identity["dev"], 1)
+                        and _integer(identity["ino"], 1),
+                        "root_gateway_created_identity_invalid",
+                    )
+                    store(
+                        case / "gateway-created.json",
+                        {"intent": intent, "socket": identity},
+                    )
+                    created = copy.deepcopy(identity)
+
+                try:
+                    bound, identity = bind_gateway_socket(
+                        grant["attempt_id"][4:],
+                        self.cfg["gateway_uid"],
+                        grant["broker_uid"],
+                        on_created=record_created,
+                    )
+                    require(
+                        created is not None and identity == created,
+                        "root_gateway_created_identity_changed",
+                    )
+                    self._current(grant)
+                    self._kernel_scope(grant, empty=False)
+                    ready = check_guard(self, grant)
+                    require(
+                        ready["owner_pid"] == os.getpid()
+                        and ready["owner_ticks"] == _ticks(os.getpid()),
+                        "root_gateway_guard_owner_changed",
+                    )
+                    receipt = {"intent": intent, "socket": identity}
+                    store(case / "gateway-bound.json", receipt)
+                    return bound, receipt
+                except BaseException:
+                    if bound is not None:
+                        bound.close()
+                    raise
+
+    def _launch_gateway(self, grant, program_fd):
+        """Privately bind, prepare and release one gateway under Root authority.
+
+        The returned Popen must stay owned and joined by the future production
+        lifecycle. This method does not establish gateway readiness, route or
+        spending authority, and is not exposed as a public launch entry point.
+        """
+        bound = process = gate_fd = None
+        try:
+            bound, _ = self._bind_gateway_socket(grant)
+            process, gate_fd, attached = self._prepare_gateway(grant, bound, program_fd)
+            bound = None  # _prepare_gateway owns and closes the socket.
+            release_fd = gate_fd
+            gate_fd = None  # _release_gateway consumes the descriptor on all paths.
+            self._release_gateway(grant, process, release_fd)
+            return process, attached
+        except BaseException as error:
+            if bound is not None:
+                bound.close()
+            if gate_fd is not None:
+                os.close(gate_fd)
+            try:
+                # Revoke fences the attempt first and separately attempts wallet
+                # revocation even if daemon or socket cleanup remains unknown.
+                self.revoke({"grant": grant})
+            except Exception as cleanup_error:
+                raise SupervisorRefused(
+                    "root_gateway_launch_cleanup_unknown"
+                ) from cleanup_error
+            finally:
+                if process is not None:
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        raise SupervisorRefused(
+                            "root_gateway_launch_join_unknown"
+                        ) from error
+            raise
+
+    def _prepare_gateway(self, grant, bound_socket, program_fd):
+        """Start and attach a gated child; return its still-closed release gate.
+
+        This private construction path grants no inference authority. The
+        caller owns the returned process and gate and must fence/reconcile on
+        failure. Socket handoff cleanup and production bootstrap remain gated.
+        """
+        require(self.cfg.get("schema") == 4, "root_gateway_socket_unconfigured")
+        process = None
+        helper_fd = gate_r = gate_w = ready_r = ready_w = None
+        transferred = False
+        try:
+            with self.gate.admission(), self.guard:
+                case = self._saved(grant)
+                with gateway_bind_lock(case):
+                    case = self._current(grant)
+                    scope = self._saved_scope(grant)
+                    self._kernel_scope(grant, empty=False)
+                    ready = check_guard(self, grant)
+                    require(
+                        ready["owner_pid"] == os.getpid()
+                        and ready["owner_ticks"] == _ticks(os.getpid()),
+                        "root_gateway_guard_owner_changed",
+                    )
+                    bound = _decode(protected(case / "gateway-bound.json", 0o600))
+                    expected = {
+                        "grant_sha256": sha(grant),
+                        "scope_sha256": scope,
+                        "gateway_uid": self.cfg["gateway_uid"],
+                        "broker_gid": grant["broker_uid"],
+                    }
+                    require(
+                        type(bound) is dict
+                        and set(bound) == {"intent", "socket"}
+                        and bound["intent"] == expected
+                        and type(bound["socket"]) is dict
+                        and set(bound["socket"]) == {"path", "dev", "ino"}
+                        and bound["socket"]["path"]
+                        == "/var/lib/sfactory-harness/gw/"
+                        + grant["attempt_id"][4:]
+                        + ".sock"
+                        and _integer(bound["socket"]["dev"], 1)
+                        and _integer(bound["socket"]["ino"], 1)
+                        and type(program_fd) is int
+                        and program_fd >= 3,
+                        "root_gateway_bound_receipt_changed",
+                    )
+                    socket_info = os.fstat(bound_socket.fileno())
+                    require(
+                        stat.S_ISSOCK(socket_info.st_mode),
+                        "root_gateway_socket_changed",
+                    )
+                    store(
+                        case / "gateway-spawn-intent.json",
+                        {"intent": expected, "socket": bound["socket"]},
+                    )
+                    helper_fd = stage_gateway_exec()
+                    gate_r, gate_w = os.pipe()
+                    ready_r, ready_w = os.pipe()
+                    now = time.time_ns() // 1000000
+                    deadline = min(grant["expires_at_ms"], now + 15000)
+                    require(now < deadline, "root_gateway_deadline_expired")
+                    config = {
+                        "gateway_uid": self.cfg["gateway_uid"],
+                        "gateway_gid": self.cfg["gateway_uid"],
+                        "broker_gid": grant["broker_uid"],
+                        "owner_pid": os.getpid(),
+                        "owner_ticks": _ticks(os.getpid()),
+                        "boot_id": grant["boot_id"],
+                        "cgroup_path": grant["cgroup_path"],
+                        "cgroup_dev": grant["cgroup_dev"],
+                        "cgroup_ino": grant["cgroup_ino"],
+                        "socket_path": bound["socket"]["path"],
+                        "socket_fd": bound_socket.fileno(),
+                        "socket_dev": bound["socket"]["dev"],
+                        "socket_ino": bound["socket"]["ino"],
+                        "program_fd": program_fd,
+                        "program_sha256": self.cfg["gateway_executable_sha256"],
+                        "gate_fd": gate_r,
+                        "ready_fd": ready_w,
+                        "deadline_ms": deadline,
+                    }
+                    process = subprocess.Popen(
+                        [
+                            self.cfg["python"],
+                            "-I",
+                            "-B",
+                            f"/proc/self/fd/{helper_fd}",
+                            canonical(config),
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        pass_fds=(
+                            helper_fd,
+                            program_fd,
+                            bound_socket.fileno(),
+                            gate_r,
+                            ready_w,
+                        ),
+                        user=self.cfg["gateway_uid"],
+                        group=self.cfg["gateway_uid"],
+                        extra_groups=[],
+                        cwd="/",
+                        env={},
+                        start_new_session=True,
+                    )
+            # The parent must not retain a socket copy after handing it to the child.
+            bound_socket.close()
+            require_no_socket_copy((socket_info.st_dev, socket_info.st_ino))
+            with self.gate.admission(), self.guard:
+                with gateway_bind_lock(case):
+                    self._current(grant)
+                    self._kernel_scope(grant, empty=False)
+                    ready = check_guard(self, grant)
+                    require(
+                        ready["owner_pid"] == os.getpid()
+                        and ready["owner_ticks"] == _ticks(os.getpid()),
+                        "root_gateway_guard_owner_changed",
+                    )
+                    store(
+                        case / "gateway-parent-closed.json",
+                        {
+                            "intent": expected,
+                            "socket": bound["socket"],
+                            "child_pid": process.pid,
+                            "child_ticks": _ticks(process.pid),
+                            "kernel_dev": socket_info.st_dev,
+                            "kernel_ino": socket_info.st_ino,
+                        },
+                    )
+            os.close(gate_r)
+            gate_r = None
+            os.close(ready_w)
+            ready_w = None
+            wait = min(5.0, max(0.0, (deadline - time.time_ns() // 1000000) / 1000))
+            require(
+                wait > 0
+                and select.select([ready_r], [], [], wait)[0]
+                and os.read(ready_r, 1) == b"R",
+                "root_gateway_barrier_not_ready",
+            )
+            attached = self._attach_gateway(grant, process)
+            gate_info = os.fstat(gate_w)
+            require(
+                stat.S_ISFIFO(gate_info.st_mode) and not os.get_inheritable(gate_w),
+                "root_gateway_gate_changed",
+            )
+            store(
+                case / "gateway-prepared.json",
+                {
+                    "grant_sha256": sha(grant),
+                    "child": attached,
+                    "gate_dev": gate_info.st_dev,
+                    "gate_ino": gate_info.st_ino,
+                    "deadline_ms": deadline,
+                },
+            )
+            transferred = True
+            return process, gate_w, attached
+        finally:
+            bound_socket.close()
+            for fd in (helper_fd, gate_r, ready_r, ready_w):
+                if fd is not None:
+                    os.close(fd)
+            if not transferred:
+                if gate_w is not None:
+                    os.close(gate_w)
+                if process is not None:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait(timeout=5)
+
+    def _attach_gateway(self, grant, process):
+        """Attach a gated child under current authority; never release its gate.
+
+        The caller owns the child and must close its gate and fence the attempt
+        on any failure or unknown result. Production invocation is not exposed.
+        """
+        require(self.cfg.get("schema") == 4, "root_gateway_socket_unconfigured")
+        with self.gate.admission(), self.guard:
+            case = self._saved(grant)
+            with gateway_bind_lock(case):
+                case = self._current(grant)
+                scope = self._saved_scope(grant)
+                self._kernel_scope(grant, empty=False)
+                ready = check_guard(self, grant)
+                require(
+                    ready["owner_pid"] == os.getpid()
+                    and ready["owner_ticks"] == _ticks(os.getpid()),
+                    "root_gateway_guard_owner_changed",
+                )
+                socket_intent = {
+                    "grant_sha256": sha(grant),
+                    "scope_sha256": scope,
+                    "gateway_uid": self.cfg["gateway_uid"],
+                    "broker_gid": grant["broker_uid"],
+                }
+                bound = _decode(protected(case / "gateway-bound.json", 0o600))
+                created_socket = _decode(
+                    protected(case / "gateway-created.json", 0o600)
+                )
+                parent_closed = _decode(
+                    protected(case / "gateway-parent-closed.json", 0o600)
+                )
+                require(
+                    type(bound) is dict
+                    and set(bound) == {"intent", "socket"}
+                    and bound == created_socket
+                    and bound["intent"] == socket_intent
+                    and type(bound["socket"]) is dict
+                    and set(bound["socket"]) == {"path", "dev", "ino"}
+                    and bound["socket"]["path"]
+                    == "/var/lib/sfactory-harness/gw/"
+                    + grant["attempt_id"][4:]
+                    + ".sock"
+                    and _integer(bound["socket"]["dev"], 1)
+                    and _integer(bound["socket"]["ino"], 1)
+                    and type(parent_closed) is dict
+                    and set(parent_closed)
+                    == {
+                        "intent",
+                        "socket",
+                        "child_pid",
+                        "child_ticks",
+                        "kernel_dev",
+                        "kernel_ino",
+                    }
+                    and parent_closed["intent"] == socket_intent
+                    and parent_closed["socket"] == bound["socket"]
+                    and parent_closed["child_pid"] == process.pid
+                    and _integer(parent_closed["child_ticks"], 1)
+                    and _integer(parent_closed["kernel_dev"], 0, 2**64 - 1)
+                    and _integer(parent_closed["kernel_ino"], 1, 2**64 - 1),
+                    "root_gateway_bound_receipt_changed",
+                )
+                intent = {
+                    "grant_sha256": sha(grant),
+                    "scope_sha256": scope,
+                    "gateway_uid": self.cfg["gateway_uid"],
+                }
+                store(case / "gateway-leaf-intent.json", intent)
+                created = None
+
+                def record_leaf(identity):
+                    nonlocal created
+                    require(
+                        created is None
+                        and type(identity) is dict
+                        and set(identity) == {"path", "dev", "ino"}
+                        and identity["path"] == grant["cgroup_path"] + "/gateway"
+                        and _integer(identity["dev"], 1)
+                        and _integer(identity["ino"], 1),
+                        "root_gateway_leaf_identity_changed",
+                    )
+                    store(
+                        case / "gateway-leaf-created.json",
+                        {"intent": intent, "leaf": identity},
+                    )
+                    created = copy.deepcopy(identity)
+
+                attached = attach_gateway_child(
+                    grant, process, self.cfg["gateway_uid"], on_created=record_leaf
+                )
+                require(
+                    created is not None
+                    and type(attached) is dict
+                    and set(attached) == {"path", "dev", "ino", "pid", "ticks"}
+                    and {k: attached[k] for k in ("path", "dev", "ino")} == created
+                    and attached["pid"] == process.pid
+                    and attached["ticks"] == parent_closed["child_ticks"]
+                    and _integer(attached["ticks"], 1),
+                    "root_gateway_attach_unknown",
+                )
+                self._current(grant)
+                self._kernel_scope(grant, empty=False)
+                ready = check_guard(self, grant)
+                require(
+                    ready["owner_pid"] == os.getpid()
+                    and ready["owner_ticks"] == _ticks(os.getpid()),
+                    "root_gateway_guard_owner_changed",
+                )
+                store(
+                    case / "gateway-attached.json",
+                    {"intent": intent, "child": attached},
+                )
+                return attached
+
+    def _release_gateway(self, grant, process, gate_fd):
+        """Consume one prepared gate after rechecking Root and guard authority.
+
+        The caller owns the Popen object without concurrent waits. This private
+        method consumes gate_fd on every path; unknown results require fencing
+        and reconciliation, never another release or inference retry.
+        """
+        try:
+            require(self.cfg.get("schema") == 4, "root_gateway_socket_unconfigured")
+            with self.gate.admission(), self.guard:
+                case = self._saved(grant)
+                with gateway_bind_lock(case):
+                    case = self._current(grant)
+                    scope = self._saved_scope(grant)
+                    self._kernel_scope(grant, empty=False)
+                    ready = check_guard(self, grant)
+                    require(
+                        ready["owner_pid"] == os.getpid()
+                        and ready["owner_ticks"] == _ticks(os.getpid()),
+                        "root_gateway_guard_owner_changed",
+                    )
+                    prepared = _decode(protected(case / "gateway-prepared.json", 0o600))
+                    attached = _decode(protected(case / "gateway-attached.json", 0o600))
+                    intent = {
+                        "grant_sha256": sha(grant),
+                        "scope_sha256": scope,
+                        "gateway_uid": self.cfg["gateway_uid"],
+                    }
+                    require(
+                        type(prepared) is dict
+                        and set(prepared)
+                        == {
+                            "grant_sha256",
+                            "child",
+                            "gate_dev",
+                            "gate_ino",
+                            "deadline_ms",
+                        }
+                        and prepared["grant_sha256"] == sha(grant)
+                        and type(attached) is dict
+                        and set(attached) == {"intent", "child"}
+                        and attached["intent"] == intent
+                        and attached["child"] == prepared["child"]
+                        and type(prepared["child"]) is dict
+                        and prepared["child"].get("pid") == process.pid
+                        and _integer(prepared["deadline_ms"], 1)
+                        and prepared["deadline_ms"] <= grant["expires_at_ms"]
+                        and time.time_ns() // 1000000 < prepared["deadline_ms"]
+                        and _integer(prepared["gate_dev"], 0, 2**64 - 1)
+                        and _integer(prepared["gate_ino"], 1, 2**64 - 1)
+                        and _integer(gate_fd, 3, 1048575),
+                        "root_gateway_prepared_receipt_changed",
+                    )
+                    info = os.fstat(gate_fd)
+                    require(
+                        stat.S_ISFIFO(info.st_mode)
+                        and (info.st_dev, info.st_ino)
+                        == (prepared["gate_dev"], prepared["gate_ino"])
+                        and fcntl.fcntl(gate_fd, fcntl.F_GETFL) & os.O_ACCMODE
+                        == os.O_WRONLY
+                        and not os.get_inheritable(gate_fd),
+                        "root_gateway_gate_changed",
+                    )
+                    inspect_prepared_gateway(
+                        grant, prepared["child"], self.cfg["gateway_uid"]
+                    )
+                    release = {
+                        "grant_sha256": sha(grant),
+                        "prepared_sha256": sha(prepared),
+                    }
+                    store(case / "gateway-release-intent.json", release)
+                    self._current(grant)
+                    self._kernel_scope(grant, empty=False)
+                    ready = check_guard(self, grant)
+                    require(
+                        ready["owner_pid"] == os.getpid()
+                        and ready["owner_ticks"] == _ticks(os.getpid())
+                        and time.time_ns() // 1000000 < prepared["deadline_ms"],
+                        "root_gateway_guard_owner_changed",
+                    )
+                    inspect_prepared_gateway(
+                        grant, prepared["child"], self.cfg["gateway_uid"]
+                    )
+                    info = os.fstat(gate_fd)
+                    require(
+                        stat.S_ISFIFO(info.st_mode)
+                        and (info.st_dev, info.st_ino)
+                        == (prepared["gate_dev"], prepared["gate_ino"])
+                        and fcntl.fcntl(gate_fd, fcntl.F_GETFL) & os.O_ACCMODE
+                        == os.O_WRONLY
+                        and not os.get_inheritable(gate_fd),
+                        "root_gateway_gate_changed",
+                    )
+                    require(
+                        os.write(gate_fd, b"G") == 1, "root_gateway_release_unknown"
+                    )
+                    store(case / "gateway-released.json", release)
+                    return release
+        finally:
+            if type(gate_fd) is int and gate_fd >= 0:
+                os.close(gate_fd)
+
+    def gateway_peer_v1(self, body):
+        """Recheck an authenticated broker's kernel-reported gateway peer."""
+        require(
+            type(body) is dict
+            and set(body) == {"attempt", "scope_sha256", "pid", "start_ticks"}
+            and type(body["attempt"]) is dict
+            and _digest(body["scope_sha256"])
+            and _integer(body["pid"], 2, 2**31 - 1)
+            and _integer(body["start_ticks"], 1, 2**63 - 1),
+            "root_gateway_peer_invalid",
+        )
+        require(self.cfg.get("schema") in (3, 4), "root_gateway_peer_unconfigured")
+        self.scope_preimage_v2(
+            {"attempt": body["attempt"], "scope_sha256": body["scope_sha256"]}
+        )
+        with self.gate.admission(), self.guard:
+            case = self._case(body["attempt"]["attempt_id"])
+            grant = _decode(protected(case / "grant.json", 0o600))
+            self._current(grant)
+            require(
+                self._saved_scope(grant) == body["scope_sha256"],
+                "root_gateway_peer_changed",
+            )
+            self._kernel_scope(grant, empty=False)
+            ready = check_guard(self, grant)
+            require(
+                ready["owner_pid"] == os.getpid()
+                and ready["owner_ticks"] == _ticks(os.getpid()),
+                "root_gateway_guard_owner_changed",
+            )
+            inspect_gateway_peer(
+                grant,
+                body["pid"],
+                body["start_ticks"],
+                self.cfg["gateway_uid"],
+                self.cfg["gateway_executable_sha256"],
+            )
+            self._current(grant)
+            self._kernel_scope(grant, empty=False)
+            return {
+                "verified": True,
+                "pid": body["pid"],
+                "start_ticks": body["start_ticks"],
+                "scope_sha256": body["scope_sha256"],
+            }
 
     def close(self, body):
         require(set(body) == {"attempt", "scope_sha256"}, "root_close_changed")
@@ -930,7 +2220,9 @@ class RootSupervisor:
         self._catalog(intent["attempt"], intent["admission"])
         require(
             time.time_ns() // 1000000 < grant["expires_at_ms"]
-            and not os.path.lexists(case / "stop.json"),
+            and not os.path.lexists(case / "stop.json")
+            and not os.path.lexists(case / "execution-fenced.json")
+            and not os.path.lexists(case / "cleanup.json"),
             "root_launch_expired_or_revoked",
         )
         return case
@@ -1168,6 +2460,93 @@ class RootSupervisor:
     def _cleanup(self, grant):
         case = self._saved(grant)
         self._fence_execution(grant)
+        if self.cfg.get("schema") == 4:
+            with gateway_bind_lock(case):
+                require(
+                    not os.path.lexists(case / "gateway-bound.json"),
+                    "root_gateway_cleanup_unqualified",
+                )
+                intent_path = case / "gateway-bind-intent.json"
+                created_path = case / "gateway-created.json"
+                require(
+                    not os.path.lexists(created_path) or os.path.lexists(intent_path),
+                    "root_gateway_bind_intent_changed",
+                )
+                if os.path.lexists(intent_path):
+                    intent = _decode(protected(intent_path, 0o600))
+                    expected = {
+                        "grant_sha256": sha(grant),
+                        "scope_sha256": self._saved_scope(grant),
+                        "gateway_uid": self.cfg["gateway_uid"],
+                        "broker_gid": grant["broker_uid"],
+                    }
+                    require(intent == expected, "root_gateway_bind_intent_changed")
+                    if os.path.lexists(created_path):
+                        created = _decode(protected(created_path, 0o600))
+                        require(
+                            type(created) is dict
+                            and set(created) == {"intent", "socket"}
+                            and created["intent"] == intent,
+                            "root_gateway_created_receipt_changed",
+                        )
+                        remove_unhanded_gateway_socket(
+                            grant["attempt_id"], created["socket"]
+                        )
+                    else:
+                        require(
+                            gateway_socket_absent(grant["attempt_id"]),
+                            "root_gateway_cleanup_unqualified",
+                        )
+                    receipt = {
+                        "grant_sha256": sha(grant),
+                        "state": "absent_before_handoff",
+                    }
+                    path = case / "gateway-absent.json"
+                    if not os.path.lexists(path):
+                        try:
+                            store(path, receipt)
+                        except FileExistsError:
+                            pass
+                    require(
+                        _decode(protected(path, 0o600)) == receipt,
+                        "root_gateway_absence_receipt_changed",
+                    )
+                leaf_intent_path = case / "gateway-leaf-intent.json"
+                leaf_created_path = case / "gateway-leaf-created.json"
+                require(
+                    not os.path.lexists(leaf_created_path)
+                    or os.path.lexists(leaf_intent_path),
+                    "root_gateway_leaf_intent_changed",
+                )
+                if os.path.lexists(leaf_intent_path):
+                    leaf_intent = _decode(protected(leaf_intent_path, 0o600))
+                    require(
+                        leaf_intent
+                        == {
+                            "grant_sha256": sha(grant),
+                            "scope_sha256": self._saved_scope(grant),
+                            "gateway_uid": self.cfg["gateway_uid"],
+                        },
+                        "root_gateway_leaf_intent_changed",
+                    )
+                    if os.path.lexists(leaf_created_path):
+                        created = _decode(protected(leaf_created_path, 0o600))
+                        require(
+                            type(created) is dict
+                            and set(created) == {"intent", "leaf"}
+                            and created["intent"] == leaf_intent,
+                            "root_gateway_leaf_receipt_changed",
+                        )
+                        remove_fenced_gateway_leaf(grant, created["leaf"])
+                    else:
+                        require(
+                            gateway_leaf_absent(grant),
+                            "root_gateway_leaf_cleanup_unqualified",
+                        )
+                return self._cleanup_after_fence(grant, case)
+        return self._cleanup_after_fence(grant, case)
+
+    def _cleanup_after_fence(self, grant, case):
         name = "sfactory-harness-" + grant["attempt_id"][4:]
         # A successful daemon query distinguishes absence from an unavailable daemon.
         identities = (
@@ -1403,10 +2782,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             import struct
 
-            uid = struct.unpack(
+            peer_pid, uid, _ = struct.unpack(
                 "3i",
                 self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12),
-            )[1]
+            )
             require(
                 uid == self.server.backend.recipe["broker_uid"], "root_caller_denied"
             )
@@ -1416,6 +2795,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 and method
                 in (
                     "admit",
+                    "scope_preimage_v2",
+                    "gateway_peer_v1",
                     "authorize_tool",
                     "close",
                     "prepare",
@@ -1426,6 +2807,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 ),
                 "root_method_denied",
             )
+            if method == "gateway_peer_v1":
+                require_broker_pid_namespace(peer_pid)
             lengths = self.headers.get_all("Content-Length", [])
             require(
                 len(lengths) == 1
