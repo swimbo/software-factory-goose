@@ -7,19 +7,19 @@ its complete durable permit/closure chain before using this collector.
 """
 
 import copy
-from dataclasses import asdict, dataclass
 import hashlib
 import os
 import re
+from dataclasses import asdict, dataclass
 
 from factory_harness import canonical
 from protected_spending_control import (
+    NAME,
     ControlRefused,
     PrivateSpendingClient,
     _digest,
     _integer,
     _keys,
-    NAME,
 )
 from usage_rating import (
     Manifest,

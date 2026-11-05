@@ -1,9 +1,10 @@
 """A collector code change must invalidate both frozen harness profiles."""
 
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
+
 from protected_goose_runtime import profile_fingerprints
 
 

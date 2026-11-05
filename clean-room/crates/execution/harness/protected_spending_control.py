@@ -11,14 +11,12 @@ so live admission stays denied. Rehearsal services identify receipts as syntheti
 """
 
 import copy
-from decimal import Decimal, InvalidOperation, ROUND_CEILING, localcontext
 import ctypes
 import errno
 import http.client
 import json
 import math
 import os
-from pathlib import Path
 import re
 import socket
 import stat
@@ -26,10 +24,11 @@ import struct
 import sys
 import threading
 import time
+from decimal import ROUND_CEILING, Decimal, InvalidOperation, localcontext
+from pathlib import Path
 
 from billing_capabilities import assess_receipt_sources, factory_paths
 from factory_harness import canonical
-
 
 MAX_RESPONSE = 32768
 MAX_SSE = 1048576

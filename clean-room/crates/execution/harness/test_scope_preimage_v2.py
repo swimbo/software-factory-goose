@@ -1,16 +1,16 @@
 """Public fixtures for a read-only wallet-scope preimage, not live admission."""
 
-import copy
 import contextlib
+import copy
 import json
-from pathlib import Path
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
-import linux_supervisor as product
 import linux_runner
+import linux_supervisor as product
 
 
 def legacy_scope():

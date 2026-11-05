@@ -4,10 +4,11 @@ A trusted adapter constructs this session using existing bounded tool transports
 atomic spending authority, protected worktree snapshots and the Rust normalizer.
 """
 
-from pathlib import Path
-import time
 import threading
-from factory_harness import ArtifactStore, Denied, MAX_OUTPUT, StallDetector, run_script
+import time
+from pathlib import Path
+
+from factory_harness import MAX_OUTPUT, ArtifactStore, Denied, StallDetector, run_script
 from harness_evaluation import observation
 
 SCRIPT_SCHEMA = {

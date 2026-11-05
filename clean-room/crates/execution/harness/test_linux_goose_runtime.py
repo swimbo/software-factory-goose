@@ -6,6 +6,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
 from factory_harness import Denied
 from linux_goose_runtime import LinuxWorkerRelay
 
@@ -108,9 +109,8 @@ class TransportTests(unittest.TestCase):
                 server.server_close()
 
     def test_busy_has_no_dispatch(self):
-        with self.server.lock:
-            with self.assertRaises(Denied):
-                self.server.dispatch({"type": "inference", "body": {}})
+        with self.server.lock, self.assertRaises(Denied):
+            self.server.dispatch({"type": "inference", "body": {}})
         self.assertEqual(self.relay.calls, [])
 
 

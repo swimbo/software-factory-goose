@@ -3,8 +3,8 @@
 
 import argparse
 import hashlib
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 # Source archive: https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz
 ARCHIVE_SHA256 = "b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a"

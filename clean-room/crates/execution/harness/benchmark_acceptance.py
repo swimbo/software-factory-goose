@@ -6,12 +6,11 @@ receives inputs/initial fixtures only, and collects filesystem evidence itself.
 This suite does not expose or replace the factory's protected holdouts.
 """
 
-from dataclasses import dataclass
 import hashlib
 import json
-from pathlib import Path
 import re
-
+from dataclasses import dataclass
+from pathlib import Path
 
 MAX_OUTPUT = 65536
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")

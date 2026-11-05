@@ -5,9 +5,9 @@ non-dispatch evidence. Root scopes bind the tariff. Evidence IDs derive from
 stable protected dispatch IDs, never timestamps or model-supplied generation IDs.
 """
 
-from usage_rating import Manifest, UsageRatedCollector, UsageRatingRefused
 from billing_receipts import _digest, _name
 from billing_spending import _hash
+from usage_rating import Manifest, UsageRatedCollector, UsageRatingRefused
 
 
 def collect_usage_for_spending(

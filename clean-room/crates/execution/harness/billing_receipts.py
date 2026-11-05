@@ -10,17 +10,16 @@ Non-BYOK total_cost is the recorded balance debit including surcharges; BYOK
 upstream_inference_cost is only a market estimate and is deliberately refused.
 """
 
-from dataclasses import asdict, dataclass
-from decimal import Decimal, InvalidOperation, ROUND_CEILING, localcontext
 import hashlib
 import http.client
 import json
-from pathlib import Path
 import re
 import ssl
 import subprocess
 import sys
-
+from dataclasses import asdict, dataclass
+from decimal import ROUND_CEILING, Decimal, InvalidOperation, localcontext
+from pathlib import Path
 
 MAX_BYTES = 32768
 TIMEOUT = 5
@@ -150,7 +149,7 @@ def _money(value):
         amount = Decimal(value)
     except (InvalidOperation, ValueError):
         raise BillingRefused("invalid_billed_amount") from None
-    if not amount.is_finite() or not 0 <= amount <= Decimal("1000000"):
+    if not amount.is_finite() or not 0 <= amount <= Decimal(1000000):
         raise BillingRefused("invalid_billed_amount")
     if amount.as_tuple().exponent < -18 or len(amount.as_tuple().digits) > 24:
         raise BillingRefused("invalid_billed_amount")

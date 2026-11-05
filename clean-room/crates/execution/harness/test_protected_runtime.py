@@ -1,26 +1,26 @@
 """Real workspace and containment boundaries, without provider credentials."""
 
 import json
-from pathlib import Path
-import tempfile
-import unittest
-import threading
-import time
+import os
 import platform
 import sys
-import os
-from unittest.mock import patch
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from factory_harness import Denied
 from protected_goose_runtime import (
     BoundedWorkspace,
     DockerEvaluator,
     ModelRelay,
-    parse_completion,
-    run_bounded,
-    profile_fingerprints,
     ProtectedGooseAdapter,
+    parse_completion,
+    profile_fingerprints,
+    run_bounded,
 )
 
 
@@ -220,6 +220,7 @@ class ProtectedRuntime(unittest.TestCase):
     def test_leader_exit_between_ownership_check_and_signal_is_reobserved(self):
         import time
         from unittest.mock import patch
+
         import protected_goose_runtime as runtime
 
         with tempfile.TemporaryDirectory() as temporary:

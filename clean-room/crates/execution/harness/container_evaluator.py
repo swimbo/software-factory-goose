@@ -3,12 +3,12 @@
 import base64
 import json
 import os
-from pathlib import Path, PurePosixPath
-import stat
 import selectors
-import time
+import stat
 import subprocess
+import time
 import uuid
+from pathlib import Path, PurePosixPath
 
 IMAGE = "python@sha256:b3575dcf816cdacc5292df77a6e3e59b8941631078373a045efa2ac1e9c5c3b2"
 TMPFS = {

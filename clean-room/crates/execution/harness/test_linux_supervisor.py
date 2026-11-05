@@ -1,12 +1,13 @@
 import unittest
+
+from linux_goose_runtime import LINUX_GOOSE_SHA256
+from linux_runner import recipe
 from linux_supervisor import (
+    WORKER_IMAGE,
+    SupervisorRefused,
     docker_arguments,
     validate_catalog,
-    SupervisorRefused,
-    WORKER_IMAGE,
 )
-from linux_runner import recipe
-from linux_goose_runtime import LINUX_GOOSE_SHA256
 from protected_goose_runtime import sha
 
 
@@ -188,8 +189,9 @@ class SupervisorContractTests(unittest.TestCase):
 
 class PermanentTaskMappingTests(unittest.TestCase):
     def test_all_six_attempts_share_one_factory_task_and_tasks_are_distinct(self):
-        from linux_supervisor import validate_catalog_manifest
         import hashlib
+
+        from linux_supervisor import validate_catalog_manifest
 
         slots = []
         for i in range(20):
@@ -229,9 +231,10 @@ class PermanentTaskMappingTests(unittest.TestCase):
 
 class CleanupOutcomeTests(unittest.TestCase):
     def make(self, directory):
-        from linux_supervisor import RootSupervisor
-        from unittest.mock import Mock
         from pathlib import Path
+        from unittest.mock import Mock
+
+        from linux_supervisor import RootSupervisor
 
         root = object.__new__(RootSupervisor)
         case = Path(directory)
@@ -291,8 +294,8 @@ class CleanupOutcomeTests(unittest.TestCase):
             self.assertEqual((mounts / "goose").read_text(), "retain on unknown")
 
     def test_daemon_failure_is_not_absence(self):
-        import tempfile
         import subprocess
+        import tempfile
 
         with tempfile.TemporaryDirectory() as d:
             root, case, grant = self.make(d)

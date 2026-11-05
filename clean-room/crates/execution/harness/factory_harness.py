@@ -4,20 +4,20 @@ Neither profiles nor scripts confer execution authority. Do not connect this can
 around the fixed production relay's request matching or atomic spending fences.
 """
 
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
-import selectors
 import select
+import selectors
 import stat
 import subprocess
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
 
 MAX_FRAME = 1024 * 1024
 MAX_OUTPUT = 16384

@@ -2,11 +2,11 @@
 
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 from benchmark_acceptance import cases, contract, evaluate, fixtures, task_ids
 

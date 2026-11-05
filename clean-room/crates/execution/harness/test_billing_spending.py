@@ -28,7 +28,6 @@ class BillingSpending(unittest.TestCase):
 
         def authority(method, body):
             events.append((method, body))
-            return None
 
         class Client:
             def lookup(self, generation):

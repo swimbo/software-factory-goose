@@ -4,15 +4,15 @@ import contextlib
 import hashlib
 import json
 import os
-from pathlib import Path
-from types import SimpleNamespace
 import tempfile
 import threading
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-import linux_supervisor as root
 import gateway_custody as custody
+import linux_supervisor as root
 
 
 class GatewayPeerTests(unittest.TestCase):

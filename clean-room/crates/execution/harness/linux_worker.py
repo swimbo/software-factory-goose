@@ -6,7 +6,6 @@ import hashlib
 import http.server
 import json
 import os
-from pathlib import Path
 import selectors
 import socket
 import stat
@@ -15,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 LIMIT = 65536
 SOCKET = "/gate/relay.sock"

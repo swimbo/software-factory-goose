@@ -3,14 +3,14 @@
 import contextlib
 import hashlib
 import json
-from pathlib import Path
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from linux_runner import recipe
 import linux_supervisor as product
+from linux_runner import recipe
 
 
 class StartLossStateTests(unittest.TestCase):

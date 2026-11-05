@@ -7,8 +7,8 @@ there is no production-default registry, provider, credential or shell capabilit
 """
 
 import argparse
-import json
 import http.client
+import json
 import os
 import queue
 import signal
@@ -22,8 +22,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from factory_harness import Broker, Profile, Tool, canonical
-from harness_session import CandidateSession
 from harness_evaluation import workspace_hash
+from harness_session import CandidateSession
 
 MAX_FRAME = 65536
 

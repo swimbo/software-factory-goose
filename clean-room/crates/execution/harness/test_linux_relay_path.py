@@ -1,12 +1,12 @@
 """Real Linux pathname limit and held-directory relay binding."""
 
 import os
-from pathlib import Path
 import socket
 import stat
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 from linux_goose_runtime import bind_filesystem_socket
 

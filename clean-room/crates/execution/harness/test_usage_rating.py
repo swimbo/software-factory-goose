@@ -1,10 +1,11 @@
 import unittest
 from dataclasses import replace
+
 from usage_rating import (
-    TariffRate,
-    TariffCard,
-    PhysicalCall,
     Manifest,
+    PhysicalCall,
+    TariffCard,
+    TariffRate,
     UsageEvidence,
     UsageRatedCollector,
     UsageRatingRefused,

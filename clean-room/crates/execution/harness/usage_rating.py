@@ -12,12 +12,11 @@ Unknown cache subdivisions remain None; they are rateable only when their
 partition cannot change the exact tariff amount. No provider facts are inferred.
 """
 
-from dataclasses import asdict, dataclass
-from decimal import Decimal, InvalidOperation, localcontext, ROUND_CEILING
 import hashlib
 import json
 import re
-from typing import Optional
+from dataclasses import asdict, dataclass
+from decimal import ROUND_CEILING, Decimal, InvalidOperation, localcontext
 
 
 class UsageRatingRefused(Exception):
@@ -119,10 +118,10 @@ class UsageEvidence:
     model: str
     request_sha256: str
     input_tokens: int
-    cache_read_tokens: Optional[int]
-    cache_write_tokens: Optional[int]
+    cache_read_tokens: int | None
+    cache_write_tokens: int | None
     output_tokens: int
-    reasoning_tokens: Optional[int]
+    reasoning_tokens: int | None
     trace_sha256: str
     status: str
 

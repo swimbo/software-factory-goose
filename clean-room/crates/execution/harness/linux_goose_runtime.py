@@ -8,13 +8,13 @@ admission, pricing, journal, evaluator or candidate authority of its own.
 import base64
 import os
 import platform
-from pathlib import Path
 import socket
 import socketserver
-import struct
 import stat
+import struct
 import threading
 import time
+from pathlib import Path
 
 from factory_harness import Denied, canonical
 from protected_goose_runtime import parse_json

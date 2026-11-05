@@ -1,10 +1,10 @@
 """Provider-recorded costs must remain distinct from estimates and aggregate deltas."""
 
-from dataclasses import replace
-from decimal import Decimal
 import json
 import subprocess
 import unittest
+from dataclasses import replace
+from decimal import Decimal
 from unittest.mock import patch
 
 from billing_receipts import (
@@ -12,11 +12,10 @@ from billing_receipts import (
     PhysicalCall,
     ReceiptCollector,
     VercelGenerationClient,
+    _lookup_https,
     freeze_manifest,
     parse_generation,
-    _lookup_https,
 )
-
 
 GEN = "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV"
 OTHER = "gen_01ARZ3NDEKTSV4RRFFQ69G5FAW"

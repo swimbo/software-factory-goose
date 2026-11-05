@@ -5,10 +5,11 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import stat
 import statistics
 import subprocess
+from pathlib import Path
+
 from factory_harness import Denied, canonical
 
 

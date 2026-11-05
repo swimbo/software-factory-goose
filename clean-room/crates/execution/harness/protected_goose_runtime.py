@@ -5,14 +5,12 @@ Darwin implementation is for explicit rehearsal only; live activation requires
 the independently attested Linux identities, cgroup and gateway contract.
 """
 
-import hashlib
-from contextlib import ExitStack
 import ctypes
 import errno
+import hashlib
 import http.server
 import json
 import os
-from pathlib import Path
 import platform
 import re
 import secrets
@@ -23,11 +21,13 @@ import stat
 import subprocess
 import threading
 import time
+from contextlib import ExitStack
+from pathlib import Path
 
-from factory_harness import Broker, Denied, Profile, StallDetector, Tool, canonical
 from container_evaluator import DockerEvaluator
-from harness_session import CandidateSession
+from factory_harness import Broker, Denied, Profile, StallDetector, Tool, canonical
 from harness_evaluation import observation
+from harness_session import CandidateSession
 
 GOOSE_SHA256 = "512bc701fca7312be12ae03215a41a0a60fae0848e2c39f167b7f79e510658fb"
 MAX_BYTES = 1048576

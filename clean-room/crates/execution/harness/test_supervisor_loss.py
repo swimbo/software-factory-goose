@@ -1,9 +1,9 @@
 """Real Linux process-liveness boundaries used by the Root loss watchdog."""
 
 import os
-from pathlib import Path
 import sys
 import unittest
+from pathlib import Path
 
 
 @unittest.skipUnless(sys.platform == "linux", "requires actual Linux /proc state")
@@ -41,6 +41,7 @@ class WatchdogRetryTests(unittest.TestCase):
     def run_watchdog(self, failures, clock):
         import tempfile
         from unittest.mock import Mock, patch
+
         from linux_supervisor import watchdog
 
         with tempfile.TemporaryDirectory() as directory:
@@ -77,6 +78,7 @@ class ScopeRevocationTests(unittest.TestCase):
     def exercise(self, *, cleanup_error=None, owner_error=None, changed=False):
         import tempfile
         from unittest.mock import Mock, patch
+
         import linux_supervisor as product
 
         with tempfile.TemporaryDirectory() as directory:
@@ -123,6 +125,7 @@ class ScopeRevocationTests(unittest.TestCase):
         import tempfile
         import threading
         from unittest.mock import Mock, patch
+
         import linux_supervisor as product
 
         with tempfile.TemporaryDirectory() as directory:
@@ -167,6 +170,7 @@ class ScopeRevocationTests(unittest.TestCase):
         import tempfile
         import threading
         from unittest.mock import Mock, patch
+
         import linux_supervisor as product
 
         with tempfile.TemporaryDirectory() as directory:
@@ -216,6 +220,7 @@ class ScopeRevocationTests(unittest.TestCase):
         import tempfile
         import threading
         from unittest.mock import Mock, patch
+
         import linux_supervisor as product
         from test_linux_supervisor import SupervisorContractTests
 
@@ -282,6 +287,7 @@ class ScopeRevocationTests(unittest.TestCase):
     def test_confirmed_receipt_replays_without_another_wallet_call(self):
         import tempfile
         from unittest.mock import Mock, patch
+
         import linux_supervisor as product
 
         with tempfile.TemporaryDirectory() as directory:
@@ -315,6 +321,7 @@ class ScopeRevocationTests(unittest.TestCase):
     def test_close_uses_saved_scope_even_after_catalog_retirement(self):
         import tempfile
         from unittest.mock import Mock, patch
+
         import linux_supervisor as product
 
         with tempfile.TemporaryDirectory() as directory:

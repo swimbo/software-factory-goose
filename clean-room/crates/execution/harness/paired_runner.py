@@ -13,14 +13,13 @@ import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import stat
+from pathlib import Path
 
 from factory_harness import canonical
 from harness_evaluation import evaluate, freeze_suite
-
 
 MAX_LEDGER_BYTES = 2 * 1024 * 1024
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")

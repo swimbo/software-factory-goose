@@ -212,9 +212,8 @@ class ProtectedSpendingControl(unittest.TestCase):
             self.assertEqual(send.call_count, 1)
         with patch(
             "protected_spending_control.os.geteuid", return_value=client.broker_uid + 1
-        ):
-            with self.assertRaises(ControlRefused):
-                client("verify_inflight", call)
+        ), self.assertRaises(ControlRefused):
+            client("verify_inflight", call)
 
     def test_consumed_journal_dispatch_is_not_replayed(self):
         control, attempt, events, _, broker, *_ = fixture()

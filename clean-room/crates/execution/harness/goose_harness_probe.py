@@ -9,13 +9,13 @@ import argparse
 import hashlib
 import http.server
 import json
-from pathlib import Path
 import platform
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 from factory_harness import canonical

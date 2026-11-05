@@ -1,8 +1,9 @@
 """Audited usage changes metrics, never supplies a production launch grant."""
 
 import unittest
-from protected_spending_control import JournaledControl, ControlRefused, binding_digest
-from test_protected_spending_control import fixture, body
+
+from protected_spending_control import ControlRefused, JournaledControl, binding_digest
+from test_protected_spending_control import body, fixture
 
 CARD = "9" * 64
 

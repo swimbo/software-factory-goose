@@ -1,13 +1,12 @@
 """Runner protocol fixtures are not live benchmark or provider billing evidence."""
 
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from paired_runner import Runner, RunnerRefused, schedule
-
 
 HERE = Path(__file__).resolve().parent
 SUITE = json.loads((HERE / "frozen-suite.json").read_text())
@@ -272,9 +271,8 @@ class PairedRunner(unittest.TestCase):
         with Runner(self.root, SUITE, CONFIG, create=True) as runner:
             with patch.object(
                 runner, "_persist", side_effect=OSError("private-secret")
-            ):
-                with self.assertRaises(RunnerRefused) as caught:
-                    runner.run_next(adapter)
+            ), self.assertRaises(RunnerRefused) as caught:
+                runner.run_next(adapter)
             self.assertNotIn("private-secret", str(caught.exception))
             self.assertEqual(adapter.generated, [])
             self.assertEqual(adapter.admitted, [])

@@ -103,6 +103,7 @@ class SettlementTests(unittest.TestCase):
 
     def test_service_refuses_unprojected_content_and_foreign_roles(self):
         from types import SimpleNamespace
+
         from physical_usage import PhysicalUsageCollector
 
         attempt, call, response, _ = inputs()

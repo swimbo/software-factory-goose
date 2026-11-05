@@ -7,9 +7,9 @@ never reserves money, issues leases, dispatches inference or enables a candidate
 """
 
 import copy
+import http.server
 import os
 import select
-from pathlib import Path
 import socket
 import socketserver
 import sqlite3
@@ -17,7 +17,7 @@ import stat
 import struct
 import sys
 import threading
-import http.server
+from pathlib import Path
 
 from factory_harness import canonical
 from physical_usage import CaptureBinding, normalize_capture, payload_sha256

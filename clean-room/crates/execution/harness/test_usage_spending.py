@@ -1,9 +1,10 @@
 """Audited usage closure uses the same journal; no inferred billed debit."""
 
-from dataclasses import replace
 import unittest
-from usage_rating import UsageRatedCollector, UsageRatingRefused
+from dataclasses import replace
+
 import test_usage_rating as fixtures
+from usage_rating import UsageRatedCollector, UsageRatingRefused
 from usage_spending import collect_usage_for_spending
 
 

@@ -6,9 +6,9 @@ import hashlib
 import http.client
 import json
 import os
-from pathlib import Path
 import sys
 import threading
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from factory_harness import canonical

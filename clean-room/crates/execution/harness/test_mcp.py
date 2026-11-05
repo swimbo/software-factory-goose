@@ -1,16 +1,16 @@
 """The actual stdio entrypoint must refuse authority overrides and malformed calls."""
 
-import json
 import http.server
-from pathlib import Path
+import json
 import select
 import subprocess
 import sys
 import threading
 import unittest
+from pathlib import Path
 
-from harness_mcp import response_for, FixtureClient
 from goose_harness_probe import correct_tool_value
+from harness_mcp import FixtureClient, response_for
 
 
 class FakeSession:

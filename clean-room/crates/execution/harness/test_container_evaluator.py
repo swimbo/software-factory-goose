@@ -2,13 +2,13 @@
 
 import errno
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
-from container_evaluator import DockerEvaluator, IMAGE
+from container_evaluator import IMAGE, DockerEvaluator
 
 
 @unittest.skipUnless(shutil.which("docker"), "Docker required")

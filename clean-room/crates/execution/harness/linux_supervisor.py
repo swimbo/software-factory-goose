@@ -14,7 +14,6 @@ import importlib.util
 import json
 import os
 import re
-from pathlib import Path
 import secrets
 import socket
 import socketserver
@@ -23,8 +22,11 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from factory_harness import canonical
+from linux_goose_runtime import LINUX_GOOSE_BYTES, LINUX_GOOSE_SHA256
 from linux_runner import (
     LinuxRunnerAdapter,
     LinuxRunnerRefused,
@@ -35,13 +37,10 @@ from linux_runner import (
     validate_grant,
     validate_worker,
 )
-from protected_goose_runtime import sha
-from linux_goose_runtime import LINUX_GOOSE_BYTES, LINUX_GOOSE_SHA256
-from protected_spending_control import _decode, _no_acl
-from factory_harness import canonical
-
+from linux_service_guard import check_guard, start_guard
 from linux_worker_image import WORKER_IMAGE
-from linux_service_guard import start_guard, check_guard
+from protected_goose_runtime import sha
+from protected_spending_control import _decode, _no_acl
 
 MOUNT_TARGETS = {
     "goose": "/goose",

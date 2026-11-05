@@ -7,8 +7,7 @@ from pathlib import Path
 
 from harness_evaluation import evaluate
 from paired_runner import Runner, RunnerRefused, _billing, schedule
-from test_paired_runner import Adapter, CONFIG, SUITE
-
+from test_paired_runner import CONFIG, SUITE, Adapter
 
 CARD = "9" * 64
 

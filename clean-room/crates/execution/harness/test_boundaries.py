@@ -1,11 +1,11 @@
 """Regressions discovered during local candidate review."""
 
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from factory_harness import Broker, Denied, Profile, run_script

@@ -1,17 +1,17 @@
 """Pure conversion and authenticated-client seams, never a live admission proof."""
 
 import copy
-from dataclasses import replace
-import os
 import json
+import os
 import unittest
+from dataclasses import replace
 
 from physical_usage import (
     CaptureBinding,
-    UsageSchemaProfile,
+    PhysicalUsageCollector,
     PrivateCaptureClient,
     PrivateCollectorClient,
-    PhysicalUsageCollector,
+    UsageSchemaProfile,
     normalize_capture,
     payload_sha256,
 )

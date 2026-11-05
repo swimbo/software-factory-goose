@@ -3,7 +3,7 @@
 import copy
 import unittest
 
-from linux_service_guard import GuardRefused, service_policy, validate_ready, unit_name
+from linux_service_guard import GuardRefused, service_policy, unit_name, validate_ready
 
 
 class GuardContractTests(unittest.TestCase):
@@ -105,6 +105,7 @@ class GuardStartStateTests(unittest.TestCase):
         import time
         from pathlib import Path
         from unittest.mock import Mock, patch
+
         import linux_service_guard as guard
 
         with tempfile.TemporaryDirectory() as directory:
@@ -146,9 +147,10 @@ class GuardStartStateTests(unittest.TestCase):
                 manager.start.assert_called_once()
 
     def test_root_start_refuses_before_any_docker_request_without_guard_ready(self):
-        from pathlib import Path
         import tempfile
+        from pathlib import Path
         from unittest.mock import Mock, patch
+
         import linux_supervisor as product
         from test_supervisor_start_loss import StartLossStateTests
 
@@ -172,10 +174,9 @@ class GuardStartStateTests(unittest.TestCase):
                     product,
                     "start_guard",
                     side_effect=GuardRefused("guard_readiness_unknown"),
-                ),
+                ),self.assertRaisesRegex(GuardRefused, "guard_readiness_unknown")
             ):
-                with self.assertRaisesRegex(GuardRefused, "guard_readiness_unknown"):
-                    backend.start(body)
+                backend.start(body)
             backend._docker.assert_not_called()
             self.assertTrue((case / "start-intent.json").exists())
             self.assertFalse((case / "container.json").exists())
@@ -192,6 +193,7 @@ class GuardMutationGateTests(unittest.TestCase):
         from pathlib import Path
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
+
         import linux_supervisor as product
         from test_supervisor_start_loss import StartLossStateTests
 
@@ -273,10 +275,9 @@ class GuardMutationGateTests(unittest.TestCase):
                     + body["grant"]["attempt_id"]
                     + "/mounts/"
                     + target.name,
-                ),
+                ),self.assertRaisesRegex(GuardRefused, "guard identity lost")
             ):
-                with self.assertRaisesRegex(GuardRefused, "guard identity lost"):
-                    backend.start(body)
+                backend.start(body)
             self.assertTrue((case / "start-intent.json").exists())
             self.assertEqual((case / "container.json").exists(), failure_at == 2)
             self.assertFalse((case / "worker.json").exists())
@@ -337,9 +338,10 @@ class SystemdSnapshotContractTests(unittest.TestCase):
 class FixtureRetirementTests(unittest.TestCase):
     def test_only_exact_stopped_acknowledgement_retires_the_owned_slice(self):
         import importlib.util
-        from pathlib import Path
         import sys
+        from pathlib import Path
         from unittest.mock import Mock, patch
+
         import linux_supervisor as product
 
         path = (

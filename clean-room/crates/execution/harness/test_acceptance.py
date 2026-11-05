@@ -3,12 +3,12 @@
 import copy
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 
 from factory_harness import ArtifactStore, Broker, Denied, Profile, Tool, run_script
 from harness_evaluation import evaluate, freeze_suite, observation

@@ -6,12 +6,10 @@ The untrusted Goose process receives only the Unix worker protocol; it cannot
 call this root client, spending collector or independent evaluator.
 """
 
-from contextlib import ExitStack
 import copy
 import hashlib
 import http.client
 import os
-from pathlib import Path
 import re
 import socket
 import stat
@@ -19,8 +17,11 @@ import struct
 import sys
 import threading
 import time
+from contextlib import ExitStack
+from pathlib import Path
 
-from benchmark_acceptance import contract, evaluate as independent_evaluate
+from benchmark_acceptance import contract
+from benchmark_acceptance import evaluate as independent_evaluate
 from container_evaluator import DockerEvaluator
 from factory_harness import Broker, Denied, Profile, canonical
 from harness_session import CandidateSession

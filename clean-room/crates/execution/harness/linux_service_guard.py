@@ -4,13 +4,13 @@
 import ctypes
 import hashlib
 import os
-from pathlib import Path
 import re
 import socket
 import stat
 import struct
 import sys
 import time
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from protected_goose_runtime import sha
@@ -506,7 +506,7 @@ def _manager(supervisor):
 
 
 def start_guard(supervisor, grant):
-    from linux_supervisor import store, _ticks
+    from linux_supervisor import _ticks, store
 
     case = supervisor._saved(grant)
     supervisor._saved_scope(grant)
@@ -550,7 +550,7 @@ def start_guard(supervisor, grant):
 
 
 def check_guard(supervisor, grant):
-    from linux_supervisor import protected, _owner_alive
+    from linux_supervisor import _owner_alive, protected
 
     case = supervisor._saved(grant)
     binding = _binding(supervisor)
@@ -574,7 +574,7 @@ def check_guard(supervisor, grant):
 
 
 def run_guard(configuration, identity, expected_config, *, cleanup=False):
-    from linux_supervisor import RootSupervisor, protected, store, _ticks, _owner_alive
+    from linux_supervisor import RootSupervisor, _owner_alive, _ticks, protected, store
 
     supervisor = RootSupervisor(configuration, cleanup_only=True)
     binding = _binding(supervisor)

@@ -1,6 +1,7 @@
 import unittest
-from linux_runner import recipe, validate_grant, validate_worker, LinuxRunnerRefused
+
 from linux_goose_runtime import LINUX_GOOSE_SHA256
+from linux_runner import LinuxRunnerRefused, recipe, validate_grant, validate_worker
 
 
 class ContractTests(unittest.TestCase):
@@ -145,9 +146,10 @@ class ContractTests(unittest.TestCase):
 
 class AdmissionOrderingTests(unittest.TestCase):
     def make(self):
-        from linux_runner import LinuxRunnerAdapter
         from pathlib import Path
         from unittest.mock import Mock
+
+        from linux_runner import LinuxRunnerAdapter
 
         f = ContractTests()
         f.setUp()
