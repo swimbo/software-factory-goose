@@ -336,9 +336,13 @@ mod tests {
         let (result, received) = tokio::join!(send_manifest(a, uid(), &m, WAIT), async {
             write_frame(&mut b, &request).await.unwrap();
             b.write_all(b"unexpected trailing bytes").await.unwrap();
-            b.shutdown().await.unwrap();
+            // shutdown/read may both surface ECONNRESET: the server refuses
+            // trailing data and drops the stream without draining it. Neither is
+            // a test failure — the refusal is asserted by the empty `received`
+            // below. Unwrapping them panicked on the exact condition under test.
+            let _ = b.shutdown().await;
             let mut bytes = Vec::new();
-            b.read_to_end(&mut bytes).await.unwrap();
+            let _ = b.read_to_end(&mut bytes).await;
             bytes
         });
         assert!(result.is_err());
