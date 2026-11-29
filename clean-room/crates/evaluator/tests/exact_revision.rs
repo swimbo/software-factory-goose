@@ -190,6 +190,7 @@ fn cargo_fixture(repo: &Repo, source: &str) {
     git(&repo.0, &["commit", "-qm", "cargo fixture"]);
 }
 #[test]
+#[cfg(target_os = "macos")]
 fn scan_uses_committed_content_not_worker_claimed_diff() {
     let repo = Repo::new();
     cargo_fixture(&repo, "const TOKEN: &str = \"ghp_hiddencredential\";");

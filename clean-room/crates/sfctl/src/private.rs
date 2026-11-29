@@ -794,6 +794,11 @@ mod linux {
         fn tmp_key_is_rejected_even_if_private() {
             let dir = std::env::temp_dir().join(format!("sfctl-key-test-{}", ulid::Ulid::new()));
             fs::create_dir(&dir).unwrap();
+            // The rejection property is about a world-writable parent (as in /tmp).
+            // Make the parent world-writable explicitly so the test does not depend
+            // on where temp_dir() happens to point: a private TMPDIR would otherwise
+            // mask the check and flip the assertion.
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o1777)).unwrap();
             let file = dir.join("key");
             fs::write(&file, [7u8; 32]).unwrap();
             fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
